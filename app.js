@@ -4,7 +4,7 @@
  */
 (() => {
   'use strict';
-  const VERSION = '10'; // muss zu <meta name="app-version"> in index.html passen (bei jeder Änderung beide hochzählen)
+  const VERSION = '11'; // muss zu <meta name="app-version"> in index.html passen (bei jeder Änderung beide hochzählen)
 
   /* ------------------------------------------------------------------ */
   /* Konfiguration                                                       */
@@ -388,11 +388,13 @@
       const rmm = radarMm(d, m.time[k]);
       let cls = rmm != null ? (rmm >= 0.1 ? rainClass(rmm, code) : rmm >= RADAR_DROPS_MM ? 'drops' : 'dry') : rainClass(mm, code);
       if (rmm != null) mm = rmm;
-      if (rmm == null && cls === 'dry') {
+      if (cls === 'dry') {
+        // Das Radar sieht feinen Niesel oft nicht (zu kleine Tropfen). Meldet das Modell Niesel/Regen in dieser Stunde, zählt es als Nieselregen.
+        // Ohne Radar zusätzlich die Regenwahrscheinlichkeit; mit Radar nur Wettercode oder Stundenmenge (>= 0,1 mm), damit es nicht zu schnell anschlägt.
         const hi = d.hourly?.time ? d.hourly.time.indexOf(m.time[k].slice(0, 13) + ':00') : -1;
         const pp = hi >= 0 ? d.hourly.precipitation_probability?.[hi] : undefined;
         const hmm = hi >= 0 ? d.hourly.precipitation?.[hi] : undefined;
-        if ((num(pp) && pp >= DROPS_PP) || (num(hmm) && hmm >= 0.1) || DROPS_CODES.has(code)) cls = 'drops';
+        if ((rmm == null && num(pp) && pp >= DROPS_PP) || (num(hmm) && hmm >= 0.1) || DROPS_CODES.has(code)) cls = 'drops';
       }
       out.push({ time: m.time[k], mm: num(mm) ? mm : 0, code, cls, src: rmm != null ? 'radar' : 'model' });
     }
