@@ -4,7 +4,7 @@
  */
 (() => {
   'use strict';
-  const VERSION = '12'; // muss zu <meta name="app-version"> und den ?v= in index.html passen (bei jeder Änderung alle hochzählen)
+  const VERSION = '13'; // muss zu <meta name="app-version"> und den ?v= in index.html passen (bei jeder Änderung alle hochzählen)
 
   /* ------------------------------------------------------------------ */
   /* Konfiguration                                                       */
@@ -19,13 +19,12 @@
   const SAME_PLACE_KM = 0.3;
   const HOURS = 48;
   const CACHE_MAX_AGE = 3 * 86400000; // ältere gespeicherte Vorhersagen werden beim Start nicht mehr gezeigt
-  // "Tropfen": 15-Minuten-Block ist trocken (< 0,1 mm), aber Regen liegt in der Luft:
-  // Regenwahrscheinlichkeit der Stunde >= DROPS_PP, die Stunde hat insgesamt >= 0,1 mm, oder der Wettercode meldet Niesel/leichten Regen.
-  // Dieselbe Schwelle macht in Stündlich, Tagen und 8-h-Kacheln aus "trocken" ein "Regen möglich" (blasser Balken, ohne Zahl).
+  // "Regen möglich": Modell rechnet < 0,1 mm, aber Regenwahrscheinlichkeit >= DROPS_PP oder ein Niesel-/Leichtregen-Code (DROPS_CODES).
+  // Gilt in Stündlich (blasser Balken, "<0,1"), Tagen und 8-h-Kacheln.
   const DROPS_PP = 50;
   // Regenwahrscheinlichkeit erscheint nur noch in der Detailzeile von Stündlich, und erst ab PP_MIN (gerundet auf 10 %).
   const PP_MIN = 20;
-  // Regenstufen pro Stunde: dieselben Grenzen wie die Regenleiste (0,8 / 2 mm je 15 min), auf die Stunde hochgerechnet.
+  // Regenstufen pro Stunde (mm in der Stunde): bis 3 leicht, bis 8 mittel, darüber stark.
   const HOUR_MID_MM = 3;
   const HOUR_HEAVY_MM = 8;
   // Böen ab hier hervorheben (gelb), ab GUST_STRONG orange
@@ -34,17 +33,10 @@
   // DWD-Wetterwarnungen über Bright Sky (optional; Fehler werden still ignoriert). minor (gelb) wird nicht angezeigt, ab "markantes Wetter".
   const ALERTS_URL = 'https://api.brightsky.dev/alerts';
   const ALERT_RANK = { moderate: 1, severe: 2, extreme: 3 };
-  // Radar-Werte am Punkt (DWD RV: 1 km, 5 Minuten, bis +2 h) über Bright Sky; nur für Deutschland und Umgebung. Fehler = Regenleiste nutzt das Modell.
-  const RADAR_URL = 'https://api.brightsky.dev/radar';
-  const RADAR_REFRESH_MS = 5 * 60000;
-  const RADAR_MAX_AGE = 20 * 60000;
-  const RADAR_DROPS_MM = 0.02; // Radar-Summe pro 15 min ab hier "ein paar Tropfen", ab 0,1 mm Regen
-  const inRadarArea = (p) => p.lat > 46 && p.lat < 56 && p.lon > 3.5 && p.lon < 17.5;
   // Sonnenstunden = "Sonne ohne Wolken davor": Bewölkung <= SUN_CLOUD_MIN zählt voll, >= SUN_CLOUD_MAX gar nicht, dazwischen linear.
   const SUN_CLOUD_MIN = 15;
   const SUN_CLOUD_MAX = 85;
   const DROPS_CODES = new Set([51, 53, 56, 61, 66, 71, 77, 80, 85]);
-  const RAIN_BLOCKS = 8; // 8 x 15 Minuten = 2 Stunden
   const WEEKDAYS = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
 
   /* ------------------------------------------------------------------ */
@@ -53,8 +45,8 @@
   const $ = (s) => document.querySelector(s);
   const el = {
     q: $('#q'), locate: $('#locate'), results: $('#results'), main: $('#main'),
-    placeName: $('#placeName'), placeSub: $('#placeSub'), status: $('#status'), note: $('#note'), alerts: $('#alerts'), rainSrc: $('#rainSrc'),
-    loading: $('#loading'), now: $('#nowCard'), hourly: $('#hourly'), rain: $('#rain'),
+    placeName: $('#placeName'), placeSub: $('#placeSub'), status: $('#status'), note: $('#note'), alerts: $('#alerts'),
+    loading: $('#loading'), now: $('#nowCard'), hourly: $('#hourly'),
     daily: $('#daily'), toggleDays: $('#toggleDays'), hbar: $('#hbar'), hthumb: $('#hthumb'),
     hdetail: $('#hdetail'), hday: $('#hday'),
   };
@@ -258,7 +250,6 @@
     dataPlace: null,  // Koordinaten, zu denen data gehört
     fetchedAt: 0,
     alerts: [],       // aktive DWD-Warnungen (Bright Sky), optional
-    radar: null,      // Radar-Werte am Punkt {place, at, frames:[{ms, mm}]} (Bright Sky), optional
     status: 'idle',   // idle | loading | ok | error
     reqId: 0,
     inflight: null,
@@ -266,7 +257,6 @@
     open: new Set(), // aufgeklappte Tage (Datum)
     openAlerts: new Set(), // aufgeklappte Warnungen (Schlüssel), bleiben über Neuzeichnen hinweg offen
     hourSel: null,   // in Stündlich angetippte Stunde (Zeitstempel), null = "Jetzt"
-    radarWait: false, // Radar für diesen Ort steht noch aus: Regenleiste zeigt Platzhalter
     note: '',
   };
 
@@ -279,14 +269,11 @@
       longitude: place.lon.toFixed(4),
       current: 'temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,wind_gusts_10m,is_day',
       hourly: 'temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_gusts_10m,is_day,uv_index' + (full ? ',cloud_cover,sunshine_duration' : ''),
-      minutely_15: full ? 'precipitation,weather_code' : 'precipitation',
       daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max,sunrise,sunset,uv_index_max',
       timezone: 'auto',
       // Vortag mitladen: der Nachtblock 22–6 von heute beginnt gestern um 22 Uhr
       past_days: '1',
       forecast_days: '14',
-      // Niederschlag gilt für die VORHERGEHENDEN 15 Minuten, daher ein Wert mehr als Blöcke (siehe rainBlocks)
-      forecast_minutely_15: String(RAIN_BLOCKS + 2),
       wind_speed_unit: 'kmh',
     });
     let j;
@@ -330,9 +317,6 @@
     };
   }
 
-  // Index des Stundeneintrags "YYYY-MM-DDTHH:00" oder -1
-  const hourIndex = (d, timeStr) => (d.hourly?.time ? d.hourly.time.indexOf(timeStr.slice(0, 13) + ':00') : -1);
-
   function hourlyWindow(d, n) {
     const h = d.hourly;
     if (!h || !h.time) return [];
@@ -349,120 +333,6 @@
     if (code >= 95) return 'storm';
     if (num(mm) && mm >= 0.1) return mm < HOUR_MID_MM ? 'light' : mm < HOUR_HEAVY_MM ? 'mid' : 'heavy';
     return (num(pp) && pp >= DROPS_PP) || DROPS_CODES.has(code) ? 'maybe' : 'dry';
-  }
-
-  function rainClass(mm, code) {
-    if (code >= 95) return 'storm';
-    if (!num(mm) || mm < 0.1) return 'dry';
-    if (mm < 0.8) return 'light';   // 2 Tropfen "Regen" (bis ca. 3 mm/h)
-    if (mm < 2) return 'mid';       // 3 Tropfen "viel" (bis ca. 8 mm/h)
-    return 'heavy';                 // 4 Tropfen "richtig viel"
-  }
-
-  // Regenmenge (mm) im 15-Minuten-Block laut Radar oder null, wenn kein (frisches) Radar vorliegt.
-  function radarMm(d, slotLocal) {
-    const r = state.radar;
-    if (!r || !state.place || km(r.place, state.place) >= SAME_PLACE_KM) return null;
-    const now = Date.now();
-    const past = r.frames.filter((f) => f.ms <= now);
-    if (!past.length || now - past[past.length - 1].ms > RADAR_MAX_AGE) return null;
-    const start = tMs(slotLocal) - (d.utc_offset_seconds || 0) * 1000, end = start + 900000;
-    let sum = 0, n = 0;
-    r.frames.forEach((f) => { if (f.ms > start && f.ms <= end) { sum += f.mm; n++; } });
-    return n >= 2 ? sum * (3 / n) : null;
-  }
-
-  let radarReq = 0;
-  async function loadRadar(place) {
-    const rid = ++radarReq;
-    if (!inRadarArea(place)) { state.radar = null; state.radarWait = false; if (state.data) renderRain(state.data); return; }
-    // Solange das Radar für diesen Ort noch fehlt, zeigt die Regenleiste einen Platzhalter statt kurz die gröberen Modelldaten
-    if (!state.radar || km(state.radar.place, place) >= SAME_PLACE_KM) state.radarWait = true;
-    let radar = null;
-    try {
-      const now = Date.now();
-      const iso = (ms) => encodeURIComponent(new Date(ms).toISOString().slice(0, 19) + '+00:00');
-      const j = await fetchT(`${RADAR_URL}?lat=${place.lat.toFixed(4)}&lon=${place.lon.toFixed(4)}&distance=3000&format=plain&date=${iso(now - 20 * 60000)}&last_date=${iso(now + 130 * 60000)}`, 10000);
-      if (rid !== radarReq) return; // eine neuere Anfrage läuft oder ist fertig: deren Ergebnis gilt
-      const pos = j.latlon_position || {};
-      const frames = [];
-      (Array.isArray(j.radar) ? j.radar : []).forEach((rec) => {
-        const g = rec.precipitation_5, ms = Date.parse(rec.timestamp);
-        if (!Array.isArray(g) || !g.length || !Array.isArray(g[0]) || !isFinite(ms)) return;
-        // Wert genau am Punkt: Mischung der vier Nachbar-Pixel nach der Lage von lat/lon im Raster (1 km Auflösung ist die Grenze der Daten)
-        const px = Math.min(g[0].length - 1, Math.max(0, num(pos.x) ? pos.x : (g[0].length - 1) / 2));
-        const py = Math.min(g.length - 1, Math.max(0, num(pos.y) ? pos.y : (g.length - 1) / 2));
-        const x0 = Math.floor(px), y0 = Math.floor(py), fx = px - x0, fy = py - y0;
-        let s = 0, c = 0;
-        [[x0, y0, (1 - fx) * (1 - fy)], [x0 + 1, y0, fx * (1 - fy)], [x0, y0 + 1, (1 - fx) * fy], [x0 + 1, y0 + 1, fx * fy]].forEach(([x, y, w]) => {
-          const v = g[y] && g[y][x];
-          if (w > 0 && num(v) && v >= 0) { s += v * w; c += w; }
-        });
-        if (c > 0) frames.push({ ms, mm: s / c / 100 }); // 0,01 mm pro 5 min -> mm
-      });
-      frames.sort((p, q) => p.ms - q.ms);
-      if (frames.length < 6) throw new Error('zu wenige Radarbilder (' + frames.length + ')');
-      radar = { place: { lat: place.lat, lon: place.lon }, at: now, frames };
-    } catch (e) {
-      if (rid !== radarReq) return;
-      console.warn('Radar am Punkt nicht verfügbar:', e && e.message);
-    }
-    state.radar = radar;
-    state.radarWait = false;
-    if (state.data) renderRain(state.data);
-  }
-
-  function rainBlocks(d) {
-    const m = d.minutely_15;
-    if (!m || !m.time) return [];
-    const slot = Math.floor(localNowMs(d) / 900000) * 900000;
-    const i = m.time.findIndex((t) => tMs(t) >= slot);
-    if (i < 0) return [];
-    const out = [];
-    // Block k (time[k] bis +15 min): Modellwert steht beim NÄCHSTEN Zeitstempel (Summe der vorhergehenden 15 Minuten).
-    for (let k = i; k + 1 < m.time.length && out.length < RAIN_BLOCKS; k++) {
-      let mm = m.precipitation?.[k + 1];
-      const hi = hourIndex(d, m.time[k]);
-      const hr = hi >= 0 ? hourAt(d.hourly, hi) : {};
-      const code = m.weather_code ? m.weather_code[k + 1] : hr.code;
-      const rmm = radarMm(d, m.time[k]);
-      let cls = rmm != null ? (rmm >= 0.1 ? rainClass(rmm, code) : rmm >= RADAR_DROPS_MM ? 'drops' : 'dry') : rainClass(mm, code);
-      if (rmm != null) mm = rmm;
-      if (cls === 'dry') {
-        // Das Radar sieht feinen Niesel oft nicht (zu kleine Tropfen). Meldet das Modell Niesel/Regen in dieser Stunde, zählt es als Nieselregen.
-        // Ohne Radar zusätzlich die Regenwahrscheinlichkeit; mit Radar nur Wettercode oder Stundenmenge (>= 0,1 mm), damit es nicht zu schnell anschlägt.
-        if ((rmm == null && num(hr.pp) && hr.pp >= DROPS_PP) || (num(hr.mm) && hr.mm >= 0.1) || DROPS_CODES.has(code)) cls = 'drops';
-      }
-      out.push({ time: m.time[k], mm: num(mm) ? mm : 0, code, cls, src: rmm != null ? 'radar' : 'model' });
-    }
-    return out;
-  }
-
-  // Eine Aussage zum nächsten Ereignis (Regen beginnt / endet). Die Stärke im Satz ist die stärkste Stufe des zusammenhängenden Regens, passend zu den Tropfen.
-  function rainSummary(blocks) {
-    const n = blocks.length;
-    const endTime = hhmmFromMs(tMs(blocks[n - 1].time) + 900000);
-    const NAME = { drops: 'Nieselregen', light: 'Regen', mid: 'Starker Regen', heavy: 'Starkregen', storm: 'Gewitter', snow: 'Schnee' };
-    const RANK = { drops: 1, light: 2, mid: 3, heavy: 4, snow: 5, storm: 6 };
-    const kind = (b) => {
-      if (b.cls === 'storm' || b.code >= 95) return 'storm';
-      if ((b.code >= 71 && b.code <= 77) || b.code === 85 || b.code === 86) return 'snow';
-      return b.cls;
-    };
-    const dry = (b) => b.cls === 'dry';
-    const peak = (from, to) => { let k = 'drops'; for (let i = from; i < to; i++) { const x = kind(blocks[i]); if (RANK[x] > RANK[k]) k = x; } return NAME[k]; };
-    const wetEnd = (from) => { let i = from; while (i < n && !dry(blocks[i])) i++; return i; };
-    if (dry(blocks[0])) {
-      const i = blocks.findIndex((b) => !dry(b));
-      if (i === -1) return n === RAIN_BLOCKS ? 'Trocken in den nächsten 2 Stunden.' : `Trocken bis ${endTime}.`;
-      return `${peak(i, wetEnd(i))} ab ${hhmm(blocks[i].time)}.`;
-    }
-    const end = wetEnd(0);
-    const name = peak(0, end);
-    if (end >= n) return `${name} bis mindestens ${endTime}.`;
-    const again = blocks.findIndex((b, i) => i > end && !dry(b));
-    if (again !== -1 && again - end <= 2) return `${name}, kurze Pause zwischen ${hhmm(blocks[end].time)} und ${hhmm(blocks[again].time)}.`;
-    return `${name} bis ${hhmm(blocks[end].time)}.`;
   }
 
   function dailyStart(d) {
@@ -577,8 +447,8 @@
 
   /* ---------- Stündlich ----------
    * Spalten mit festen Zeilen (Zeit, Icon, Temperatur, Regen, Wind); links stehen die Zeilennamen mit Einheit.
-   * Temperatur: Zahl sitzt auf einer Kurve über alle 48 Stunden. Regen: Balken in den Farben der Regenleiste (Höhe = Menge),
-   * blass = "möglich" (Modell rechnet < 0,1 mm, aber Regenwahrscheinlichkeit >= DROPS_PP oder Niesel-Code).
+   * Temperatur: Zahl sitzt auf einer Kurve über alle 48 Stunden. Regen: Balken (Höhe und Farbe = Menge) und immer ein Wert in mm:
+   * "0" trocken, "<0,1" möglich (blasser Balken; Modell rechnet < 0,1 mm, aber Regenwahrscheinlichkeit >= DROPS_PP oder Niesel-Code).
    * Die Regenwahrscheinlichkeit steht nur in der Detailzeile, ausgeschrieben erklärt. */
   const TEMP_BOX = 48;                 // Höhe der Temperaturzeile in px (muss zu --hr-temp in style.css passen)
   const tempY = (f) => 24 + (1 - f) * 20; // Lage des Kurvenpunkts in der Zeile (f = 0 kältest, 1 wärmst)
@@ -626,8 +496,10 @@
       const date = o.time.slice(0, 10);
       const newDay = hour === '00' && idx > 0;
       const cls = hourClass(o.mm, o.pp, o.code);
-      const wet = num(o.mm) && o.mm >= 0.1; // Zahl unter dem Balken nur bei messbarem Regen
+      const wet = num(o.mm) && o.mm >= 0.1;
       const v = wet ? Math.min(1, Math.sqrt(o.mm / HOUR_HEAVY_MM)) : cls === 'storm' ? 0.6 : 0;
+      // Immer ein Wert unter dem Balken: Menge, "<0,1" bei "möglich"/Gewitter ohne messbare Menge, "0" trocken
+      const mmTxt = wet ? nf1.format(o.mm) : !num(o.mm) ? '–' : cls === 'dry' ? '0' : '<0,1';
       const f = frac(o.temp);
       const timeLbl = idx === 0 ? 'Jetzt' : newDay ? `<b>${dayName(d, date)}</b>` : String(Number(hour));
       const isSel = o.time === sel;
@@ -636,7 +508,7 @@
         <span class="h-time">${timeLbl}</span>
         <span class="h-ico">${iconSvg(o.code, o.isDay, false)}</span>
         <span class="h-temp" style="--y:${tempY(f).toFixed(1)}px"><b>${deg(o.temp)}</b><i></i></span>
-        <span class="h-rain"><i class="hb ${cls}" style="--v:${v.toFixed(2)}"></i><small>${wet ? nf1.format(o.mm) : ''}</small></span>
+        <span class="h-rain"><i class="hb ${cls}" style="--v:${v.toFixed(2)}"></i><small class="${wet ? '' : 'mm-none'}">${mmTxt}</small></span>
         <span class="h-wind${gustCls(o.gust)}">${windStr(o.wind, o.gust)}</span>
       </button>`;
     }).join('');
@@ -712,49 +584,6 @@
     el.hday.textContent = date ? dayName(state.data, date) : '';
   }
 
-  const dropsSvg = (k) => '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>'.repeat(k);
-
-  // Nur bei geändertem Inhalt neu setzen: #rain ist aria-live und soll nicht alle 5 Minuten dasselbe ansagen
-  let rainHtml = '';
-  const setRain = (html) => { if (html !== rainHtml) { rainHtml = html; el.rain.innerHTML = html; } };
-
-  function renderRain(d) {
-    if (state.radarWait && inRadarArea(state.place || DEFAULT_PLACE)) {
-      el.rainSrc.textContent = 'nächste 2 Stunden';
-      setRain(`<div class="raintrack alldry" style="--n:8" aria-hidden="true">${'<div class="rb dry"></div>'.repeat(8)}</div><p class="rainsummary dim">Regen wird geladen …</p>`);
-      return;
-    }
-    const blocks = rainBlocks(d);
-    const nr = blocks.filter((b) => b.src === 'radar').length;
-    el.rainSrc.textContent = `nächste 2 Stunden · ${nr === 0 ? 'Modell' : nr === blocks.length ? 'Radar' : 'Radar + Modell'}`;
-    if (blocks.length < 2) {
-      setRain('<p class="rainsummary">Keine aktuellen Regendaten.</p>');
-      return;
-    }
-    const n = blocks.length;
-    const cells = blocks.map((b) => {
-      const txt = b.cls === 'dry' || b.cls === 'drops' ? '' : b.mm >= 0.05 ? nf1.format(b.mm) : '';
-      const tip = `${hhmm(b.time)} Uhr · ${b.cls === 'dry' ? 'trocken' : b.cls === 'drops' ? 'Nieselregen' : nf1.format(b.mm) + ' mm'}`;
-      const nd = b.cls === 'drops' ? 1 : b.cls === 'light' ? 2 : b.cls === 'mid' ? 3 : b.cls === 'heavy' ? 4 : 0;
-      const dr = nd ? `<span class="dr n${nd}">${dropsSvg(nd)}</span>` : b.cls === 'storm' ? '<span class="dr"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg></span>' : '';
-      return `<div class="rb ${b.cls}" title="${tip}">${dr}</div>`;
-    }).join('');
-    const endMs = tMs(blocks[n - 1].time) + 900000;
-    const idxs = [0, 2, 4, 6, 8].filter((i) => i <= n);
-    const labels = idxs.map((i) => {
-      const t = i === 0 ? 'Jetzt' : hhmmFromMs(i < n ? tMs(blocks[i].time) : endMs);
-      return `<span style="left:${((i / n) * 100).toFixed(2)}%">${t}</span>`;
-    }).join('');
-    // Kein richtiger Regen in Sicht: ruhige helle Leiste; ganz ohne Tropfen zusätzlich "Kein Regen" über den Zellen
-    // (bei Niesel-Zellen keine Meldung darüber, der Satz darunter sagt es)
-    const calm = blocks.every((b) => b.cls === 'dry' || b.cls === 'drops');
-    const allDry = blocks.every((b) => b.cls === 'dry');
-    setRain(
-      `<div class="raintrack${calm ? ' alldry' : ''}" style="--n:${n}" aria-hidden="true">${cells}${allDry ? `<span class="rb-msg"><b>${ui('check')}Kein Regen</b></span>` : ''}</div>
-       <div class="rainlabels" aria-hidden="true">${labels}</div>
-       <p class="rainsummary">${esc(rainSummary(blocks))}</p>`);
-  }
-
   // Drei Blöcke pro Tag, je 8 Stunden: [von, bis] in Stunden relativ zum Tag (negativ = Vortag, 22 Uhr = -2).
   // Der Nachtblock 22–6 ist die Nacht, die in diesen Morgen hineinläuft (Vortag 22 Uhr bis 6 Uhr).
   const SEGS = [[-2, 6], [6, 14], [14, 22]];
@@ -785,7 +614,7 @@
     return 'heavy';
   }
 
-  // Regen als Menge mit Farbtropfen (Farben wie die Regenleiste) oder "möglich"; trocken = leer
+  // Regen als Menge mit Farbtropfen (Farben --rain-* wie in Stündlich) oder "möglich"; trocken = leer
   function rainAmountHtml(sum, cls) {
     if (cls === 'dry') return '';
     if (cls === 'maybe') return `<span class="ra maybe">${ui('drop')}möglich</span>`;
@@ -982,7 +811,6 @@
     applyTheme(d.current?.weather_code, isDayNow(d));
     renderNow(d);
     renderHourly(d);
-    renderRain(d);
     renderDaily(d);
   }
 
@@ -1001,7 +829,6 @@
     state.inflight = { id, place };
     state.status = 'loading';
     renderAll();
-    loadRadar(place); // parallel zur Vorhersage
     try {
       const data = await fetchForecast(place);
       if (id !== state.reqId) return;
@@ -1244,7 +1071,6 @@
       state.dataPlace = cache.place;
       state.fetchedAt = cache.ts || 0;
     }
-    state.radarWait = inRadarArea(state.place);
     renderAll();
 
     load(state.place);                  // sofort für den letzten Ort laden
@@ -1252,15 +1078,13 @@
   }
 
   setInterval(() => { if (document.visibilityState === 'visible') refresh(); }, REFRESH_MS);
-  setInterval(() => { if (document.visibilityState === 'visible' && state.place && state.data) loadRadar(state.place); }, RADAR_REFRESH_MS);
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return;
     if (Date.now() - state.fetchedAt > REFRESH_MS) {
       if (state.place && state.place.geo) locate(false); else refresh();
     } else if (state.data) {
-      if (state.place && (!state.radar || Date.now() - state.radar.at > RADAR_REFRESH_MS)) loadRadar(state.place);
-      renderAll(); // Zeitfenster (Regenleiste, stündlich) an die aktuelle Uhrzeit anpassen
+      renderAll(); // Zeitfenster (Stündlich) an die aktuelle Uhrzeit anpassen
     }
   });
   window.addEventListener('online', () => refresh());

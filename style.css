@@ -11,9 +11,8 @@
   --fg3: rgba(255, 255, 255, .72);
   --card: rgba(255, 255, 255, .15);
   --line: rgba(255, 255, 255, .2);
-  --track: rgba(6, 18, 42, .14);
   --radius: 18px;
-  /* Regenstufen: gleiche Farben in Regenleiste, Stündlich, Tagen und 8-h-Kacheln */
+  /* Regenstufen: gleiche Farben in Stündlich, Tagen und 8-h-Kacheln */
   --rain-maybe: #d4ebff;
   --rain-light: #8ccaff;
   --rain-mid: #4a9dff;
@@ -300,7 +299,8 @@ main:not(.empty) > .loading { display: none; }
 .h .h-temp b { position: absolute; left: 0; right: 0; top: calc(var(--y) - 21px); font-size: .95rem; font-weight: 600; text-align: center; }
 .h .h-temp i { position: absolute; left: 50%; top: var(--y); width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: #fff; }
 .h .h-rain { display: grid; grid-template-rows: 28px 14px; justify-items: center; align-items: end; width: 100%; }
-.h .h-rain small { font-size: .68rem; line-height: 14px; color: #e3f2ff; white-space: nowrap; }
+.h .h-rain small { font-size: .68rem; line-height: 14px; color: #e3f2ff; font-weight: 600; white-space: nowrap; }
+.h .h-rain small.mm-none { color: var(--fg3); font-weight: 400; } /* "0" und "<0,1" ruhiger als echte Mengen */
 .hb { display: block; width: 55%; max-width: 22px; height: calc(4px + var(--v, 0) * 24px); border-radius: 4px 4px 2px 2px; }
 .hb.dry { width: 30%; height: 2px; background: rgba(255, 255, 255, .25); }
 .hb.maybe { height: 5px; background: var(--rain-maybe); opacity: .85; }
@@ -339,51 +339,6 @@ main:not(.empty) > .loading { display: none; }
 .hexplain summary::after { content: ''; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg) translateY(-2px); transition: transform .2s; }
 .hexplain[open] summary::after { transform: rotate(-135deg) translateY(-1px); }
 .hexplain p { margin-top: 2px; line-height: 1.4; color: var(--fg2); }
-
-/* ---------- Regenleiste ---------- */
-.raintrack {
-  position: relative;
-  display: grid; grid-template-columns: repeat(var(--n, 8), minmax(0, 1fr)); gap: 3px;
-  height: 56px; padding: 4px;
-  background: var(--track);
-  border-radius: 12px;
-}
-.rb {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
-  min-width: 0; border-radius: 6px;
-  font-size: .62rem; font-weight: 600; line-height: 1;
-  font-variant-numeric: tabular-nums; overflow: hidden;
-}
-.rb { container-type: inline-size; }
-.rb.dry   { background: rgba(255, 255, 255, .16); }
-/* Anzahl Tropfen = Stufe: 1 Nieselregen (sehr hellblau), 2 Regen, 3 starker Regen, 4 Starkregen; Gewitter lila mit Blitz */
-.rb.drops { background: var(--rain-maybe); color: #0a4a8a; }
-.rb.light { background: var(--rain-light); color: #0a3a70; }
-.rb.mid   { background: var(--rain-mid); color: #fff; }
-.rb.heavy { background: var(--rain-heavy); color: #fff; }
-.rb.storm { background: var(--rain-storm); color: #fff; }
-.rb .dr { display: flex; flex-wrap: wrap; justify-content: center; align-content: center; gap: 1px 2px; width: 100%; }
-.rb .dr.n4 { width: 68%; }
-.rb .dr svg { width: clamp(8px, 30cqw, 18px); height: clamp(8px, 30cqw, 18px); fill: currentColor; stroke: none; }
-
-/* Komplett trocken: helle, ruhige Leiste statt dunklem Kasten */
-.raintrack.alldry { background: linear-gradient(90deg, rgba(255, 255, 255, .26), rgba(255, 255, 255, .16)); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .22); }
-.raintrack.alldry .rb.dry { background: transparent; }
-.rb-msg {
-  position: absolute; inset: 0;
-  display: flex; align-items: center; justify-content: center; gap: 6px;
-  font-size: .88rem; font-weight: 600; color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, .22); pointer-events: none;
-}
-.rb-msg .ic { width: 16px; height: 16px; stroke-width: 2.8; }
-.rb-msg b { display: flex; align-items: center; gap: 6px; font-weight: inherit; }
-
-.rainlabels { position: relative; height: 1.3em; margin: 6px 4px 0; font-size: .7rem; color: var(--fg2); font-variant-numeric: tabular-nums; }
-.rainlabels span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
-.rainlabels span:first-child { transform: none; }
-.rainlabels span:last-child { transform: translateX(-100%); }
-
-.rainsummary { margin-top: 8px; font-size: 1rem; font-weight: 550; }
-.rainsummary.dim { opacity: .65; font-weight: 450; }
 
 /* ---------- Tage ---------- */
 .day { border-top: 1px solid rgba(255, 255, 255, .1); }

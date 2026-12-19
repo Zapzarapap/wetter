@@ -2,7 +2,7 @@
  * Wetterdaten werden NICHT hier, sondern in app.js (localStorage) zwischengespeichert.
  * Strategie: erst Netzwerk (damit Updates sofort ankommen), bei Offline, Fehlerantwort oder langsamer
  * Verbindung (> 8 s) die zuletzt gespeicherte Version.
- * Der Cache-Name hängt an der Versionsnummer aus der Registrierung (sw.js?v=12 in app.js).
+ * Der Cache-Name hängt an der Versionsnummer aus der Registrierung (sw.js?v=VERSION in app.js).
  */
 const CACHE = 'wetter-v' + (new URL(self.location.href).searchParams.get('v') || '0');
 const SHELL = [

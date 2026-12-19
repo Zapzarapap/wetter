@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Wetter</title>
-  <meta name="app-version" content="12">
+  <meta name="app-version" content="13">
   <meta name="description" content="Persönliche Wetterseite">
   <meta name="theme-color" content="#2a7fe3">
   <!-- fetch-Aufrufe (CORS) mit crossorigin, Kartenkacheln (normale Bilder) ohne -->
@@ -20,7 +20,7 @@
   <meta name="apple-mobile-web-app-title" content="Wetter">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=12">
+  <link rel="stylesheet" href="style.css?v=13">
 </head>
 <body>
   <div class="app">
@@ -66,13 +66,8 @@
         <div id="hdetail" class="hdetail" aria-live="polite"></div>
         <details class="hexplain">
           <summary>Was heißt „Regenrisiko“?</summary>
-          <p>Regenrisiko 60&nbsp;% heißt: In etwa 6 von 10 Rechnungen eines Wettermodells regnet es in dieser Stunde (mindestens 0,1&nbsp;mm). Es sagt nicht, wie viel oder wie lange es regnet. Wie viel, zeigen der Balken und die Zahl in mm. Unter 20&nbsp;% steht kein Regenrisiko, das gilt als trocken. Ein blasser, flacher Balken heißt „Regen möglich, aber wohl kaum messbar“.</p>
+          <p>Regenrisiko 60&nbsp;% heißt: In etwa 6 von 10 Rechnungen eines Wettermodells regnet es in dieser Stunde (mindestens 0,1&nbsp;mm). Es sagt nicht, wie viel oder wie lange es regnet. Wie viel, zeigen der Balken und die Zahl in mm (1&nbsp;mm = 1 Liter pro m²). Unter 20&nbsp;% steht kein Regenrisiko, das gilt als trocken. „&lt;0,1“ mit blassem Balken heißt: Regen möglich, aber wohl kaum messbar.</p>
         </details>
-      </section>
-
-      <section id="rainCard" class="card" aria-label="Regen in den nächsten 2 Stunden">
-        <h2>Regen <small id="rainSrc">nächste 2 Stunden</small></h2>
-        <div id="rain" aria-live="polite"></div>
       </section>
 
       <section id="dailyCard" class="card" aria-label="Tagesvorhersage">
@@ -101,13 +96,13 @@
     </main>
 
     <footer class="foot">
-      <p>Vorhersage: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> · Radar und Warnungen: Quelle: Deutscher Wetterdienst (Werte am Ort und Warnungen über <a href="https://brightsky.dev/" target="_blank" rel="noopener">Bright Sky</a>)</p>
+      <p>Vorhersage: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> · Radar und Warnungen: Quelle: Deutscher Wetterdienst (Warnungen über <a href="https://brightsky.dev/" target="_blank" rel="noopener">Bright Sky</a>)</p>
       <p>Karte: © <a href="https://www.esri.com/" target="_blank" rel="noopener">Esri</a> · Ortsnamen: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · <span id="appVersion"></span></p>
     </footer>
   </div>
 
   <script src="vendor/leaflet/leaflet.js"></script>
-  <script src="radarmap.js?v=12"></script>
-  <script src="app.js?v=12"></script>
+  <script src="radarmap.js?v=13"></script>
+  <script src="app.js?v=13"></script>
 </body>
 </html>
