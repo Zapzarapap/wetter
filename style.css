@@ -8,11 +8,19 @@
   --bg2: #7fc6f5;
   --fg: #fff;
   --fg2: rgba(255, 255, 255, .78);
-  --fg3: rgba(255, 255, 255, .58);
+  --fg3: rgba(255, 255, 255, .72);
   --card: rgba(255, 255, 255, .15);
   --line: rgba(255, 255, 255, .2);
-  --track: rgba(6, 18, 42, .32);
+  --track: rgba(6, 18, 42, .14);
   --radius: 18px;
+  /* Regenstufen: gleiche Farben in Regenleiste, Stündlich, Tagen und 8-h-Kacheln */
+  --rain-maybe: #d4ebff;
+  --rain-light: #8ccaff;
+  --rain-mid: #4a9dff;
+  --rain-heavy: #1f4fd8;
+  --rain-storm: #a855f7;
+  --gust-warn: #ffd66b;
+  --gust-strong: #ffa94d;
   transition: --bg1 1.2s ease, --bg2 1.2s ease;
 }
 
@@ -110,7 +118,6 @@ a { color: inherit; }
   -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
   box-shadow: 0 10px 30px rgba(0, 0, 0, .25);
 }
-.results[hidden] { display: none; }
 .results li { padding: 10px 16px; cursor: pointer; border-top: 1px solid rgba(255, 255, 255, .08); }
 .results li:first-child { border-top: 0; }
 .results li:hover, .results li:focus-visible { background: rgba(255, 255, 255, .1); }
@@ -132,14 +139,14 @@ main { display: flex; flex-direction: column; gap: 12px; margin-top: 10px; }
 .place .sub:empty { display: none; }
 
 .status {
-  display: inline-block; margin-top: 4px; padding: 2px 0;
+  display: inline-flex; align-items: center; gap: 5px; margin-top: 4px; padding: 2px 0;
   background: none; border: 0; cursor: pointer;
   font-size: .78rem; color: var(--fg3);
   text-align: left;
 }
 .status:hover { color: var(--fg2); }
+.status .ic { width: 12px; height: 12px; stroke-width: 2.4; }
 .note { margin-top: 4px; font-size: .82rem; color: var(--fg2); }
-.note[hidden] { display: none; }
 
 .card {
   min-width: 0;
@@ -169,14 +176,19 @@ main:not(.empty) > .loading { display: none; }
 .radarmap { position: relative; isolation: isolate; clip-path: inset(0 round 12px); -webkit-mask-image: -webkit-radial-gradient(white, black); transform: translateZ(0); height: clamp(270px, 70vw, 400px); border-radius: 12px; overflow: hidden; background: rgba(0, 0, 0, .18); font: inherit; }
 .radarmap.leaflet-container { font: inherit; }
 .radarmap .leaflet-control-attribution { font-size: .62rem; background: rgba(255, 255, 255, .7); }
-.radarmap .leaflet-bar a { width: 30px; height: 30px; line-height: 30px; }
+.radarmap .leaflet-bar { border: 0; border-radius: 10px; overflow: hidden; box-shadow: 0 1px 6px rgba(0, 0, 0, .25); }
+.radarmap .leaflet-bar a { width: 32px; height: 32px; line-height: 32px; color: #24344d; }
 .radarbar { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
 .rplay { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--line); background: rgba(255, 255, 255, .16); color: var(--fg); cursor: pointer; }
 .rplay .ic { width: 18px; height: 18px; }
 .rplay .pause { display: none; }
 .rplay.on .play { display: none; }
 .rplay.on .pause { display: block; }
-#radarSlider { flex: 1; min-width: 0; accent-color: #fff; height: 28px; }
+#radarSlider { flex: 1; min-width: 0; height: 28px; background: transparent; -webkit-appearance: none; appearance: none; cursor: pointer; }
+#radarSlider::-webkit-slider-runnable-track { height: 8px; border-radius: 999px; background: rgba(255, 255, 255, .22); }
+#radarSlider::-moz-range-track { height: 8px; border-radius: 999px; background: rgba(255, 255, 255, .22); }
+#radarSlider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 20px; height: 20px; margin-top: -6px; border-radius: 50%; background: #fff; border: 0; box-shadow: 0 1px 4px rgba(0, 0, 0, .3); }
+#radarSlider::-moz-range-thumb { width: 20px; height: 20px; border-radius: 50%; background: #fff; border: 0; box-shadow: 0 1px 4px rgba(0, 0, 0, .3); }
 .radartime { flex: none; min-width: 5.6rem; text-align: right; font-size: .9rem; font-variant-numeric: tabular-nums; line-height: 1.15; }
 .radartime small { display: block; font-size: .68rem; color: var(--fg2); }
 #radarCard .note { margin-top: 8px; }
@@ -194,11 +206,9 @@ main:not(.empty) > .loading { display: none; }
 .rlegend .lgbar { flex: none; width: 16px; border-radius: 8px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .25); }
 .rlegend .lglist { flex: 1; margin: 0; padding: 0; list-style: none; display: grid; grid-auto-rows: 22px; align-items: center; font-size: .82rem; font-variant-numeric: tabular-nums; }
 .rlegend .lglist small { color: var(--fg3); font-size: .72rem; }
-.rlegend[hidden] { display: none; }
 
 /* ---------- Wetterwarnungen (nur sichtbar, wenn eine aktiv ist) ---------- */
 .alerts { display: grid; gap: 6px; margin-top: 8px; }
-.alerts[hidden] { display: none; }
 .alert { --ac: #ffd66b; min-width: 0; border-radius: 12px; border: 1px solid var(--line); border-left: 4px solid var(--ac); background: var(--card); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
 .alert.sev-severe { --ac: #ff9f43; }
 .alert.sev-extreme { --ac: #ff5d5d; }
@@ -226,27 +236,83 @@ main:not(.empty) > .loading { display: none; }
   margin-top: 10px; padding-top: 8px;
   border-top: 1px solid var(--line);
 }
-.stat { min-width: 0; }
-.stat .lbl { font-size: .68rem; color: var(--fg2); white-space: nowrap; }
-.stat .lbl .ic { display: none; }
-.stat.iconly { text-align: center; }
-.stat.iconly .lbl { display: flex; justify-content: center; }
-.stat.iconly .lbl .ic { display: block; width: 22px; height: 22px; color: var(--fg2); }
+.stat { min-width: 0; text-align: center; }
+.stat .lbl { display: flex; justify-content: center; }
+.stat .lbl .ic { display: block; width: 22px; height: 22px; color: var(--fg2); }
 .stat .val { margin-top: 1px; font-size: .95rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .stat .val small { font-size: .68rem; font-weight: 400; color: var(--fg2); }
 
+/* Kräftige Böen hervorheben (gelb ab 50, orange ab 75 km/h) */
+.gust-warn { color: var(--gust-warn) !important; font-weight: 650; }
+.gust-strong { color: var(--gust-strong) !important; font-weight: 700; }
+
 /* ---------- Stündlich ---------- */
+/* Feste Zeilen (Zeit, Icon, Temperatur, Regen, Wind); links die Zeilennamen, rechts die scrollbaren Stunden.
+   Zeilenhöhen in --hr-*, die Temperaturkurve (SVG) liegt genau auf der Temperaturzeile:
+   top = Polster + Zeit + Abstand + Icon + Abstand. --hr-temp muss zu TEMP_BOX in app.js passen. */
+.hwrap {
+  --hr-time: 20px; --hr-ico: 30px; --hr-temp: 48px; --hr-rain: 42px; --hr-wind: 18px;
+  --hr-gap: 3px; --hr-pad: 4px; --hcol: 3rem;
+  display: flex; margin-right: -14px;
+}
+.hlabels, .h {
+  display: grid;
+  grid-template-rows: var(--hr-time) var(--hr-ico) var(--hr-temp) var(--hr-rain) var(--hr-wind);
+  row-gap: var(--hr-gap); padding-top: var(--hr-pad);
+}
+.hlabels {
+  flex: none; width: 2.5rem; padding-right: 4px;
+  align-items: center; font-size: .62rem; line-height: 1.1; color: var(--fg3);
+  border-right: 1px solid var(--line);
+}
+.hlabels .hl-day { font-size: .72rem; font-weight: 650; color: var(--fg); white-space: nowrap; }
 .hourly {
-  display: flex; gap: 4px;
-  margin: 0 -14px; padding: 2px 14px 6px;
+  flex: 1; min-width: 0;
   overflow-x: auto; overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
 }
 .hourly::-webkit-scrollbar { display: none; }
+.htrack { position: relative; display: flex; width: max-content; padding-right: 14px; }
+.hcurve {
+  position: absolute; left: 0; pointer-events: none;
+  top: calc(var(--hr-pad) + var(--hr-time) + var(--hr-ico) + 2 * var(--hr-gap));
+  width: calc(var(--n) * var(--hcol)); height: var(--hr-temp);
+  overflow: visible;
+}
+.hcurve polyline { fill: none; stroke: rgba(255, 255, 255, .55); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+
+.h {
+  flex: 0 0 var(--hcol); min-width: 0;
+  justify-items: center; padding-bottom: 6px;
+  background: none; border: 0; border-radius: 0; color: inherit; cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  -webkit-tap-highlight-color: transparent;
+}
+.h.night { background: rgba(0, 12, 36, .12); }               /* Nachtstunden leicht dunkler */
+.h.newday { box-shadow: inset 1px 0 0 rgba(255, 255, 255, .45); } /* Tageswechsel */
+.h.sel { background: rgba(255, 255, 255, .2); border-radius: 10px; }
+.h:focus-visible { outline-offset: -2px; border-radius: 10px; }
+.h .h-time { align-self: center; font-size: .78rem; color: var(--fg2); white-space: nowrap; }
+.h .h-time b { font-weight: 650; color: var(--fg); }
+.h .h-ico { width: 30px; height: 30px; }
+.h .h-temp { position: relative; width: 100%; }
+.h .h-temp b { position: absolute; left: 0; right: 0; top: calc(var(--y) - 21px); font-size: .95rem; font-weight: 600; text-align: center; }
+.h .h-temp i { position: absolute; left: 50%; top: var(--y); width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: #fff; }
+.h .h-rain { display: grid; grid-template-rows: 28px 14px; justify-items: center; align-items: end; width: 100%; }
+.h .h-rain small { font-size: .68rem; line-height: 14px; color: #e3f2ff; white-space: nowrap; }
+.hb { display: block; width: 55%; max-width: 22px; height: calc(4px + var(--v, 0) * 24px); border-radius: 4px 4px 2px 2px; }
+.hb.dry { width: 30%; height: 2px; background: rgba(255, 255, 255, .25); }
+.hb.maybe { height: 5px; background: var(--rain-maybe); opacity: .85; }
+.hb.light { background: var(--rain-light); }
+.hb.mid { background: var(--rain-mid); }
+.hb.heavy { background: var(--rain-heavy); }
+.hb.storm { background: var(--rain-storm); }
+.h .h-wind { align-self: center; font-size: .72rem; color: var(--fg2); white-space: nowrap; }
+
 /* Eigene runde Scrollleiste (Position im Zeitverlauf, zieh- und antippbar) */
 .hbar {
-  position: relative; height: 8px; margin-top: 6px;
+  position: relative; height: 8px; margin-top: 8px;
   background: rgba(255, 255, 255, .14); border-radius: 999px;
   touch-action: none; cursor: pointer;
 }
@@ -260,22 +326,19 @@ main:not(.empty) > .loading { display: none; }
 .hbar:hover .hthumb, .hbar.drag .hthumb { background: rgba(255, 255, 255, .72); }
 .hbar.drag .hthumb { cursor: grabbing; }
 
-.h {
-  flex: 0 0 3.7rem; min-width: 0;
-  display: grid; justify-items: center; align-content: start; gap: 3px;
-  padding: 6px 0 8px;
-  border-radius: 12px;
-  font-variant-numeric: tabular-nums;
-}
-.h.first { background: rgba(255, 255, 255, .14); }
-.h.midnight { box-shadow: -3px 0 0 -2px var(--line); }
-.h .h-day { height: 1em; font-size: .66rem; line-height: 1; color: var(--fg3); text-transform: uppercase; letter-spacing: .04em; }
-.h .h-time { font-size: .8rem; color: var(--fg2); white-space: nowrap; }
-.h .h-ico { width: 32px; height: 32px; }
-.h .h-temp { font-size: 1.05rem; font-weight: 600; }
-.h .h-rain, .h .h-gust { display: flex; align-items: center; gap: 2px; font-size: .76rem; color: var(--fg2); white-space: nowrap; }
-.h .h-rain .ic, .h .h-gust .ic { width: 11px; height: 11px; }
-.h .h-mm { height: 1em; font-size: .68rem; line-height: 1; color: #e3f2ff; white-space: nowrap; }
+/* Detailzeile: gewählte Stunde in ganzen Sätzen */
+.hdetail { display: grid; gap: 3px; margin-top: 10px; padding: 10px 12px; border-radius: 12px; background: rgba(255, 255, 255, .1); font-size: .86rem; line-height: 1.35; }
+.hdetail:empty { display: none; }
+.hd-head b { font-weight: 650; }
+.hd-row { display: flex; align-items: center; gap: 6px; color: var(--fg2); }
+.hd-row .ic { width: 14px; height: 14px; flex: none; }
+.hd-rain .ic { fill: var(--rain-light); stroke: none; }  /* gefüllter Tropfen, als Umriss sah er wie eine Raute aus */
+.hexplain { margin-top: 6px; font-size: .75rem; color: var(--fg2); }
+.hexplain summary { display: inline-flex; align-items: center; gap: 5px; padding: 4px 2px; cursor: pointer; list-style: none; }
+.hexplain summary::-webkit-details-marker { display: none; }
+.hexplain summary::after { content: ''; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg) translateY(-2px); transition: transform .2s; }
+.hexplain[open] summary::after { transform: rotate(-135deg) translateY(-1px); }
+.hexplain p { margin-top: 2px; line-height: 1.4; color: var(--fg2); }
 
 /* ---------- Regenleiste ---------- */
 .raintrack {
@@ -291,18 +354,17 @@ main:not(.empty) > .loading { display: none; }
   font-size: .62rem; font-weight: 600; line-height: 1;
   font-variant-numeric: tabular-nums; overflow: hidden;
 }
-.rb.dry   { background: rgba(255, 255, 255, .07); }
-/* Tropfen = Menge: nur Hellblau = ein paar Tropfen, 1 Tropfen wenig, 2 mehr, 3 viel */
-.rb.drops { background: #d4ebff; color: #0a4a8a; }
-.rb.light { background: #8ccaff; color: #0a3a70; }
-.rb.mid   { background: #4a9dff; color: #fff; }
-.rb.heavy { background: #1f4fd8; color: #fff; }
 .rb { container-type: inline-size; }
+.rb.dry   { background: rgba(255, 255, 255, .16); }
+/* Anzahl Tropfen = Stufe: 1 Nieselregen (sehr hellblau), 2 Regen, 3 starker Regen, 4 Starkregen; Gewitter lila mit Blitz */
+.rb.drops { background: var(--rain-maybe); color: #0a4a8a; }
+.rb.light { background: var(--rain-light); color: #0a3a70; }
+.rb.mid   { background: var(--rain-mid); color: #fff; }
+.rb.heavy { background: var(--rain-heavy); color: #fff; }
+.rb.storm { background: var(--rain-storm); color: #fff; }
 .rb .dr { display: flex; flex-wrap: wrap; justify-content: center; align-content: center; gap: 1px 2px; width: 100%; }
 .rb .dr.n4 { width: 68%; }
 .rb .dr svg { width: clamp(8px, 30cqw, 18px); height: clamp(8px, 30cqw, 18px); fill: currentColor; stroke: none; }
-.rainsummary.dim { opacity: .65; font-weight: 450; }
-.rb.storm { background: #a855f7; color: #fff; }
 
 /* Komplett trocken: helle, ruhige Leiste statt dunklem Kasten */
 .raintrack.alldry { background: linear-gradient(90deg, rgba(255, 255, 255, .26), rgba(255, 255, 255, .16)); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .22); }
@@ -314,7 +376,6 @@ main:not(.empty) > .loading { display: none; }
 }
 .rb-msg .ic { width: 16px; height: 16px; stroke-width: 2.8; }
 .rb-msg b { display: flex; align-items: center; gap: 6px; font-weight: inherit; }
-.rb-msg.pill b { padding: 3px 12px; border-radius: 999px; background: rgba(8, 28, 60, .32); text-shadow: none; }
 
 .rainlabels { position: relative; height: 1.3em; margin: 6px 4px 0; font-size: .7rem; color: var(--fg2); font-variant-numeric: tabular-nums; }
 .rainlabels span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
@@ -322,14 +383,18 @@ main:not(.empty) > .loading { display: none; }
 .rainlabels span:last-child { transform: translateX(-100%); }
 
 .rainsummary { margin-top: 8px; font-size: 1rem; font-weight: 550; }
-
+.rainsummary.dim { opacity: .65; font-weight: 450; }
 
 /* ---------- Tage ---------- */
 .day { border-top: 1px solid rgba(255, 255, 255, .1); }
-.day:first-child { border-top: 0; }
+.dhead + .day { border-top: 0; }
+#daily { --dcols: 3.1rem 2.5rem minmax(0, 1fr) 3.9rem 3.1rem 1rem; }
+/* Spaltenköpfe über den Tagen */
+.dhead { display: grid; grid-template-columns: var(--dcols); column-gap: 6px; padding-bottom: 4px; font-size: .64rem; color: var(--fg3); white-space: nowrap; }
+.dhead .dh-sun { text-align: center; }
 .drow {
   display: grid;
-  grid-template-columns: 3.1rem 2.5rem minmax(0, 1fr) 3rem 3.6rem 1rem;
+  grid-template-columns: var(--dcols);
   align-items: center; column-gap: 6px;
   width: 100%; padding: 7px 0;
   background: none; border: 0; border-radius: 8px;
@@ -350,17 +415,22 @@ main:not(.empty) > .loading { display: none; }
 .d-temp .hi { font-weight: 600; min-width: 2.1ch; }
 .d-temp .bar { position: relative; flex: 1; min-width: 0; height: 5px; background: rgba(255, 255, 255, .2); border-radius: 3px; }
 .d-temp .bar i { position: absolute; top: 0; bottom: 0; background: linear-gradient(90deg, #bfe3ff, #fff); border-radius: 3px; }
-.d-rain { display: grid; justify-items: start; font-size: .78rem; color: var(--fg2); line-height: 1.15; white-space: nowrap; }
-.d-rain > span { display: flex; align-items: center; gap: 2px; }
-.d-rain small { font-size: .66rem; color: #e3f2ff; }
-.d-gust { display: flex; align-items: center; gap: 2px; font-size: .78rem; color: var(--fg2); white-space: nowrap; }
-.d-rain .ic, .d-gust .ic { width: 11px; height: 11px; }
+.d-rain { min-width: 0; }
+.d-gust { font-size: .78rem; color: var(--fg2); white-space: nowrap; }
+/* Regenmenge mit Tropfen in der Farbe der Stufe (wie Regenleiste); "möglich" = Modell trocken, Regen aber wahrscheinlich */
+.ra { display: inline-flex; align-items: center; gap: 3px; font-size: .78rem; color: var(--fg); white-space: nowrap; }
+.ra .ic { width: 12px; height: 12px; flex: none; stroke: none; fill: var(--rain-light); filter: drop-shadow(0 0 1px rgba(0, 25, 70, .75)); } /* Kontur, sonst auf hellem Grund unsichtbar */
+.ra.maybe { color: var(--fg2); font-size: .72rem; }
+.ra.maybe .ic { fill: var(--rain-maybe); opacity: .8; }
+.ra.mid .ic { fill: var(--rain-mid); }
+.ra.heavy .ic { fill: var(--rain-heavy); stroke: #fff; stroke-width: 1.5; }
+.ra.storm .ic { fill: var(--rain-storm); }
 .d-chev { display: grid; place-items: center; color: var(--fg3); }
 .d-chev .ic { width: 14px; height: 14px; transition: transform .2s ease; }
 .day.open .d-chev .ic { transform: rotate(180deg); }
 .d-note { padding: 8px 0 2px; font-size: .72rem; color: var(--fg3); text-align: center; border-top: 1px dashed rgba(255, 255, 255, .22); }
 
-/* Aufgeklappter Tag: Nachts / Morgens / Mittags / Abends */
+/* Aufgeklappter Tag: drei Blöcke à 8 Stunden (22–6, 6–14, 14–22 Uhr) */
 .dsegs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 2px 0 12px; }
 .seg {
   position: relative; min-width: 0; overflow: hidden;
@@ -371,14 +441,16 @@ main:not(.empty) > .loading { display: none; }
 }
 .seg.past { opacity: .5; }
 .sbar { position: absolute; top: 0; left: 0; right: 0; height: 4px; }
-.sbar.light { background: #a5d8ff; } .sbar.mid { background: #4a9dff; }
-.sbar.heavy { background: #1f4fd8; } .sbar.storm { background: #a855f7; }
+.sbar.maybe { background: var(--rain-maybe); opacity: .7; }
+.sbar.light { background: var(--rain-light); } .sbar.mid { background: var(--rain-mid); }
+.sbar.heavy { background: var(--rain-heavy); } .sbar.storm { background: var(--rain-storm); }
 .s-name { max-width: 100%; white-space: nowrap; font-size: .86rem; font-weight: 600; }
 .s-ico { display: block; width: 34px; height: 34px; margin-top: 2px; }
 .s-temp { font-size: 1rem; font-weight: 600; }
-.s-rain, .s-wind { display: flex; align-items: center; gap: 2px; font-size: .74rem; color: var(--fg2); white-space: nowrap; }
-.s-rain .ic, .s-wind .ic { width: 11px; height: 11px; }
-.s-mm { height: 1em; font-size: .66rem; line-height: 1; color: #e3f2ff; white-space: nowrap; }
+.s-rain { min-height: 1.1rem; display: flex; align-items: center; }
+.s-rain .ra { font-size: .74rem; }
+.s-wind { display: flex; align-items: center; gap: 2px; font-size: .74rem; color: var(--fg2); white-space: nowrap; }
+.s-wind .ic { width: 11px; height: 11px; }
 
 .more {
   display: block; width: 100%; margin-top: 8px; padding: 10px;
@@ -387,25 +459,26 @@ main:not(.empty) > .loading { display: none; }
 }
 .more:hover { background: rgba(255, 255, 255, .2); }
 
-.foot { margin-top: 18px; padding: 0 4px; font-size: .7rem; color: var(--fg3); text-align: center; }
+.foot { display: grid; gap: 2px; margin-top: 18px; padding: 0 4px; font-size: .7rem; color: var(--fg3); text-align: center; }
 
 /* ---------- Kleine Handys ---------- */
 @media (max-width: 359px) {
   .app { padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right)); }
   .card { padding: 12px; }
-  .hourly { margin: 0 -12px; padding-left: 12px; padding-right: 12px; }
+  .hwrap { margin-right: -12px; --hcol: 2.8rem; }
+  .hlabels { width: 2.3rem; }
   .stats { column-gap: 4px; }
   .stat .val { font-size: .88rem; }
   .stat .val small { display: none; }
-  .drow { grid-template-columns: 2.6rem 2.4rem minmax(0, 1fr) 2.8rem 3.2rem .9rem; column-gap: 4px; }
-  .d-gust { font-size: .72rem; }
+  #daily { --dcols: 2.5rem 2.2rem minmax(0, 1fr) 3.5rem 2.8rem .8rem; }
+  .drow, .dhead { column-gap: 4px; }
+  .d-gust, .ra { font-size: .72rem; }
   .dsegs { gap: 4px; }
   .s-name { font-size: .8rem; }
+  .d-temp { gap: 3px; justify-content: flex-start; }
   .d-temp .bar { display: none; }
-  .d-temp { gap: 3px; }
-  .d-temp .lo::after { content: " /"; }
-  .d-temp { justify-content: flex-start; }
   .d-temp .lo { text-align: left; }
+  .d-temp .lo::after { content: " /"; }
 }
 
 @media (min-width: 700px) {

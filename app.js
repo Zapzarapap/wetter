@@ -4,7 +4,7 @@
  */
 (() => {
   'use strict';
-  const VERSION = '11'; // muss zu <meta name="app-version"> in index.html passen (bei jeder Änderung beide hochzählen)
+  const VERSION = '12'; // muss zu <meta name="app-version"> und den ?v= in index.html passen (bei jeder Änderung alle hochzählen)
 
   /* ------------------------------------------------------------------ */
   /* Konfiguration                                                       */
@@ -18,11 +18,19 @@
   const REFRESH_MS = 15 * 60 * 1000;
   const SAME_PLACE_KM = 0.3;
   const HOURS = 48;
+  const CACHE_MAX_AGE = 3 * 86400000; // ältere gespeicherte Vorhersagen werden beim Start nicht mehr gezeigt
   // "Tropfen": 15-Minuten-Block ist trocken (< 0,1 mm), aber Regen liegt in der Luft:
   // Regenwahrscheinlichkeit der Stunde >= DROPS_PP, die Stunde hat insgesamt >= 0,1 mm, oder der Wettercode meldet Niesel/leichten Regen.
+  // Dieselbe Schwelle macht in Stündlich, Tagen und 8-h-Kacheln aus "trocken" ein "Regen möglich" (blasser Balken, ohne Zahl).
   const DROPS_PP = 50;
-  // Regenwahrscheinlichkeit nur anzeigen, wenn sie aussagekräftig ist (< PP_MIN gilt als trocken, es erscheint nichts); gerundet auf 10 %.
+  // Regenwahrscheinlichkeit erscheint nur noch in der Detailzeile von Stündlich, und erst ab PP_MIN (gerundet auf 10 %).
   const PP_MIN = 20;
+  // Regenstufen pro Stunde: dieselben Grenzen wie die Regenleiste (0,8 / 2 mm je 15 min), auf die Stunde hochgerechnet.
+  const HOUR_MID_MM = 3;
+  const HOUR_HEAVY_MM = 8;
+  // Böen ab hier hervorheben (gelb), ab GUST_STRONG orange
+  const GUST_WARN = 50;
+  const GUST_STRONG = 75;
   // DWD-Wetterwarnungen über Bright Sky (optional; Fehler werden still ignoriert). minor (gelb) wird nicht angezeigt, ab "markantes Wetter".
   const ALERTS_URL = 'https://api.brightsky.dev/alerts';
   const ALERT_RANK = { moderate: 1, severe: 2, extreme: 3 };
@@ -48,6 +56,7 @@
     placeName: $('#placeName'), placeSub: $('#placeSub'), status: $('#status'), note: $('#note'), alerts: $('#alerts'), rainSrc: $('#rainSrc'),
     loading: $('#loading'), now: $('#nowCard'), hourly: $('#hourly'), rain: $('#rain'),
     daily: $('#daily'), toggleDays: $('#toggleDays'), hbar: $('#hbar'), hthumb: $('#hthumb'),
+    hdetail: $('#hdetail'), hday: $('#hday'),
   };
 
   const nf0 = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 0 });
@@ -57,11 +66,28 @@
   const int = (v) => (num(v) ? nf0.format(Math.round(v)) : '–');
   // Wind als "Durchschnitt–Böen", z. B. 24–35
   const windStr = (avg, gust) => (num(gust) ? (num(avg) ? `${int(avg)}–${int(gust)}` : int(gust)) : '–');
-  const ppHtml = (pp) => (num(pp) && pp >= PP_MIN ? `${ui('drop')}${Math.round(pp / 10) * 10}%` : '');
+  const gustCls = (g) => (num(g) && g >= GUST_STRONG ? ' gust-strong' : num(g) && g >= GUST_WARN ? ' gust-warn' : '');
+  const ppRound = (pp) => Math.round(pp / 10) * 10;
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   const loadJSON = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
   const saveJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* Speicher voll oder gesperrt */ } };
+
+  // fetch mit Zeitlimit; das Limit gilt bis die Antwort komplett gelesen ist (read(r) läuft innerhalb).
+  async function fetchT(url, ms, read = (r) => r.json(), signal) {
+    const ctl = new AbortController();
+    const to = setTimeout(() => ctl.abort(), ms);
+    const stop = () => ctl.abort();
+    if (signal) { if (signal.aborted) ctl.abort(); else signal.addEventListener('abort', stop); }
+    try {
+      const r = await fetch(url, { signal: ctl.signal });
+      if (!r.ok) { const e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
+      return await read(r);
+    } finally {
+      clearTimeout(to);
+      if (signal) signal.removeEventListener('abort', stop);
+    }
+  }
 
   function km(a, b) {
     const R = 6371, rad = Math.PI / 180;
@@ -79,6 +105,14 @@
   const todayStr = (d) => new Date(localNowMs(d)).toISOString().slice(0, 10);
   const weekday = (dateStr) => WEEKDAYS[new Date(dateStr + 'T00:00:00Z').getUTCDay()];
   const clockStr = (ts) => new Date(ts).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+  // "14:05", "gestern 14:05" oder "17.12. 14:05" (Gerätezeit)
+  function standStr(ts) {
+    const d = new Date(ts), now = new Date();
+    const dayDiff = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000);
+    if (dayDiff === 0) return clockStr(ts);
+    if (dayDiff === 1) return 'gestern ' + clockStr(ts);
+    return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' }) + ' ' + clockStr(ts);
+  }
 
   /* ------------------------------------------------------------------ */
   /* Wettercodes: Text, Icon-Art, Farbwelt                               */
@@ -171,7 +205,8 @@
   const MOON = (tf) => `<path transform="${tf}" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" fill="#EEF2FA"/>`;
   const DROPS = (xs, y1, y2) => `<g stroke="#6AB7FF" stroke-width="2.6" stroke-linecap="round">${xs.map((x) => `<line x1="${x}" y1="${y1}" x2="${x - 1.5}" y2="${y2}"/>`).join('')}</g>`;
 
-  function iconSvg(code, isDay) {
+  // labelled: Wetterlage als Textalternative für Screenreader (aus, wenn der Text daneben schon steht)
+  function iconSvg(code, isDay, labelled = true) {
     let body;
     switch (iconKind(code)) {
       case 'clear': body = isDay ? SUN(24, 24, 9) : MOON('translate(6 6) scale(1.6)'); break;
@@ -196,14 +231,14 @@
         break;
       default: body = CLOUD('#F4F7FB');
     }
-    return `<svg class="wi" viewBox="0 0 48 48" aria-hidden="true">${body}</svg>`;
+    const a11y = labelled ? `role="img" aria-label="${esc(describe(code, isDay))}"` : 'aria-hidden="true"';
+    return `<svg class="wi" viewBox="0 0 48 48" ${a11y}>${body}</svg>`;
   }
 
   const UI = {
     drop: '<path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/>',
-    humidity: '<path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/><path d="M9 15a3 3 0 0 0 3 3"/>',
     wind: '<path d="M9.59 4.59A2 2 0 1 1 11 8H2m10.59 11.41A2 2 0 1 0 14 16H2m15.73-8.27A2.5 2.5 0 1 1 19.5 12H2"/>',
-    thermo: '<path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/>',
+    refresh: '<path d="M20 11a8 8 0 1 0-2.34 5.66M20 4v7h-7"/>',
     sun: '<circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>',
     sunrise: '<path d="M17 18a5 5 0 0 0-10 0M12 2v7M4.22 10.22l1.42 1.42M1 18h2M21 18h2M18.36 11.64l1.42-1.42M23 22H1M8 6l4-4 4 4"/>',
     sunset: '<path d="M17 18a5 5 0 0 0-10 0M12 9V2M4.22 10.22l1.42 1.42M1 18h2M21 18h2M18.36 11.64l1.42-1.42M23 22H1M16 5l-4 4-4-4"/>',
@@ -229,6 +264,9 @@
     inflight: null,
     days: 7,
     open: new Set(), // aufgeklappte Tage (Datum)
+    openAlerts: new Set(), // aufgeklappte Warnungen (Schlüssel), bleiben über Neuzeichnen hinweg offen
+    hourSel: null,   // in Stündlich angetippte Stunde (Zeitstempel), null = "Jetzt"
+    radarWait: false, // Radar für diesen Ort steht noch aus: Regenleiste zeigt Platzhalter
     note: '',
   };
 
@@ -244,35 +282,29 @@
       minutely_15: full ? 'precipitation,weather_code' : 'precipitation',
       daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max,sunrise,sunset,uv_index_max',
       timezone: 'auto',
+      // Vortag mitladen: der Nachtblock 22–6 von heute beginnt gestern um 22 Uhr
+      past_days: '1',
       forecast_days: '14',
-      forecast_minutely_15: String(RAIN_BLOCKS + 1),
+      // Niederschlag gilt für die VORHERGEHENDEN 15 Minuten, daher ein Wert mehr als Blöcke (siehe rainBlocks)
+      forecast_minutely_15: String(RAIN_BLOCKS + 2),
       wind_speed_unit: 'kmh',
     });
-    const ctl = new AbortController();
-    const to = setTimeout(() => ctl.abort(), 15000);
+    let j;
     try {
-      const r = await fetch(`${API_FORECAST}?${params}`, { signal: ctl.signal });
-      if (!r.ok) {
-        // Falls ein optionales Feld nicht akzeptiert wird, ohne dieses Feld erneut versuchen
-        if (full && r.status === 400) return fetchForecast(place, false);
-        throw new Error('HTTP ' + r.status);
-      }
-      const j = await r.json();
-      if (j.error) throw new Error(j.reason || 'API-Fehler');
-      return j;
-    } finally {
-      clearTimeout(to);
+      j = await fetchT(`${API_FORECAST}?${params}`, 15000);
+    } catch (e) {
+      // Falls ein optionales Feld nicht akzeptiert wird, ohne dieses Feld erneut versuchen
+      if (full && e.status === 400) return fetchForecast(place, false);
+      throw e;
     }
+    if (j.error) throw new Error(j.reason || 'API-Fehler');
+    return j;
   }
 
   async function reverseGeocode(lat, lon) {
-    const ctl = new AbortController();
-    const to = setTimeout(() => ctl.abort(), 7000);
     try {
       const u = `${API_REVERSE}?format=jsonv2&zoom=14&addressdetails=1&accept-language=de&lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}`;
-      const r = await fetch(u, { signal: ctl.signal });
-      if (!r.ok) return null;
-      const a = (await r.json()).address || {};
+      const a = (await fetchT(u, 7000)).address || {};
       const city = a.city || a.town || a.village || a.municipality || a.county || '';
       const district = a.suburb || a.city_district || a.borough || a.neighbourhood || a.quarter || '';
       const name = district || city;
@@ -280,14 +312,27 @@
       return { name, sub: district && city && district !== city ? city : '' };
     } catch (e) {
       return null;
-    } finally {
-      clearTimeout(to);
     }
   }
 
   /* ------------------------------------------------------------------ */
   /* Daten aufbereiten                                                   */
   /* ------------------------------------------------------------------ */
+  // WICHTIG (Open-Meteo-Doku): Niederschlag, Regenwahrscheinlichkeit, Böen, UV und der Niederschlagsteil des Wettercodes
+  // gelten für die VORHERGEHENDE Stunde ("Regen-Code um 14:00 = Regen von 13 bis 14 Uhr"). Temperatur und Wind sind Momentanwerte.
+  // Eine Stunde "H" (Intervall H bis H+1) nimmt diese Werte deshalb vom Eintrag H+1 (Index k + 1).
+  function hourAt(h, k) {
+    const n = k + 1 < h.time.length ? k + 1 : k;
+    return {
+      time: h.time[k], temp: h.temperature_2m?.[k], wind: h.wind_speed_10m?.[k], isDay: h.is_day?.[k] ?? 1,
+      pp: h.precipitation_probability?.[n], mm: h.precipitation?.[n], code: h.weather_code?.[n],
+      gust: h.wind_gusts_10m?.[n], uv: h.uv_index?.[n],
+    };
+  }
+
+  // Index des Stundeneintrags "YYYY-MM-DDTHH:00" oder -1
+  const hourIndex = (d, timeStr) => (d.hourly?.time ? d.hourly.time.indexOf(timeStr.slice(0, 13) + ':00') : -1);
+
   function hourlyWindow(d, n) {
     const h = d.hourly;
     if (!h || !h.time) return [];
@@ -295,19 +340,15 @@
     const i = h.time.findIndex((t) => tMs(t) >= cur);
     if (i < 0) return [];
     const out = [];
-    for (let k = i; k < h.time.length && out.length < n; k++) {
-      out.push({
-        time: h.time[k], temp: h.temperature_2m?.[k], pp: h.precipitation_probability?.[k], mm: h.precipitation?.[k],
-        code: h.weather_code?.[k], wind: h.wind_speed_10m?.[k], gust: h.wind_gusts_10m?.[k], isDay: h.is_day?.[k] ?? 1, uv: h.uv_index?.[k],
-      });
-    }
+    for (let k = i; k < h.time.length - 1 && out.length < n; k++) out.push(hourAt(h, k));
     return out;
   }
 
-  function hourlyCodeAt(d, timeStr) {
-    const h = d.hourly;
-    const i = h && h.time ? h.time.indexOf(timeStr.slice(0, 13) + ':00') : -1;
-    return i >= 0 ? h.weather_code?.[i] : undefined;
+  // Stufe einer Stunde (mm in der Stunde): dry | maybe ("möglich") | light | mid | heavy | storm
+  function hourClass(mm, pp, code) {
+    if (code >= 95) return 'storm';
+    if (num(mm) && mm >= 0.1) return mm < HOUR_MID_MM ? 'light' : mm < HOUR_HEAVY_MM ? 'mid' : 'heavy';
+    return (num(pp) && pp >= DROPS_PP) || DROPS_CODES.has(code) ? 'maybe' : 'dry';
   }
 
   function rainClass(mm, code) {
@@ -333,20 +374,16 @@
 
   let radarReq = 0;
   async function loadRadar(place) {
-    if (!inRadarArea(place)) { state.radar = null; state.radarWait = false; if (state.data) renderRain(state.data); return; }
     const rid = ++radarReq;
+    if (!inRadarArea(place)) { state.radar = null; state.radarWait = false; if (state.data) renderRain(state.data); return; }
     // Solange das Radar für diesen Ort noch fehlt, zeigt die Regenleiste einen Platzhalter statt kurz die gröberen Modelldaten
     if (!state.radar || km(state.radar.place, place) >= SAME_PLACE_KM) state.radarWait = true;
+    let radar = null;
     try {
       const now = Date.now();
       const iso = (ms) => encodeURIComponent(new Date(ms).toISOString().slice(0, 19) + '+00:00');
-      const ctl = new AbortController();
-      const to = setTimeout(() => ctl.abort(), 10000);
-      const r = await fetch(`${RADAR_URL}?lat=${place.lat.toFixed(4)}&lon=${place.lon.toFixed(4)}&distance=3000&format=plain&date=${iso(now - 20 * 60000)}&last_date=${iso(now + 130 * 60000)}`, { signal: ctl.signal });
-      clearTimeout(to);
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const j = await r.json();
-      if (!state.place || km(state.place, place) >= SAME_PLACE_KM) return;
+      const j = await fetchT(`${RADAR_URL}?lat=${place.lat.toFixed(4)}&lon=${place.lon.toFixed(4)}&distance=3000&format=plain&date=${iso(now - 20 * 60000)}&last_date=${iso(now + 130 * 60000)}`, 10000);
+      if (rid !== radarReq) return; // eine neuere Anfrage läuft oder ist fertig: deren Ergebnis gilt
       const pos = j.latlon_position || {};
       const frames = [];
       (Array.isArray(j.radar) ? j.radar : []).forEach((rec) => {
@@ -365,12 +402,12 @@
       });
       frames.sort((p, q) => p.ms - q.ms);
       if (frames.length < 6) throw new Error('zu wenige Radarbilder (' + frames.length + ')');
-      state.radar = { place: { lat: place.lat, lon: place.lon }, at: now, frames };
+      radar = { place: { lat: place.lat, lon: place.lon }, at: now, frames };
     } catch (e) {
+      if (rid !== radarReq) return;
       console.warn('Radar am Punkt nicht verfügbar:', e && e.message);
-      state.radar = null;
     }
-    if (rid !== radarReq) return;
+    state.radar = radar;
     state.radarWait = false;
     if (state.data) renderRain(state.data);
   }
@@ -382,19 +419,19 @@
     const i = m.time.findIndex((t) => tMs(t) >= slot);
     if (i < 0) return [];
     const out = [];
-    for (let k = i; k < m.time.length && out.length < RAIN_BLOCKS; k++) {
-      let mm = m.precipitation?.[k];
-      const code = m.weather_code ? m.weather_code[k] : hourlyCodeAt(d, m.time[k]);
+    // Block k (time[k] bis +15 min): Modellwert steht beim NÄCHSTEN Zeitstempel (Summe der vorhergehenden 15 Minuten).
+    for (let k = i; k + 1 < m.time.length && out.length < RAIN_BLOCKS; k++) {
+      let mm = m.precipitation?.[k + 1];
+      const hi = hourIndex(d, m.time[k]);
+      const hr = hi >= 0 ? hourAt(d.hourly, hi) : {};
+      const code = m.weather_code ? m.weather_code[k + 1] : hr.code;
       const rmm = radarMm(d, m.time[k]);
       let cls = rmm != null ? (rmm >= 0.1 ? rainClass(rmm, code) : rmm >= RADAR_DROPS_MM ? 'drops' : 'dry') : rainClass(mm, code);
       if (rmm != null) mm = rmm;
       if (cls === 'dry') {
         // Das Radar sieht feinen Niesel oft nicht (zu kleine Tropfen). Meldet das Modell Niesel/Regen in dieser Stunde, zählt es als Nieselregen.
         // Ohne Radar zusätzlich die Regenwahrscheinlichkeit; mit Radar nur Wettercode oder Stundenmenge (>= 0,1 mm), damit es nicht zu schnell anschlägt.
-        const hi = d.hourly?.time ? d.hourly.time.indexOf(m.time[k].slice(0, 13) + ':00') : -1;
-        const pp = hi >= 0 ? d.hourly.precipitation_probability?.[hi] : undefined;
-        const hmm = hi >= 0 ? d.hourly.precipitation?.[hi] : undefined;
-        if ((rmm == null && num(pp) && pp >= DROPS_PP) || (num(hmm) && hmm >= 0.1) || DROPS_CODES.has(code)) cls = 'drops';
+        if ((rmm == null && num(hr.pp) && hr.pp >= DROPS_PP) || (num(hr.mm) && hr.mm >= 0.1) || DROPS_CODES.has(code)) cls = 'drops';
       }
       out.push({ time: m.time[k], mm: num(mm) ? mm : 0, code, cls, src: rmm != null ? 'radar' : 'model' });
     }
@@ -464,12 +501,14 @@
   }
 
   function renderStatus() {
-    const ts = state.fetchedAt ? clockStr(state.fetchedAt) : '';
+    const ts = state.fetchedAt ? standStr(state.fetchedAt) : '';
     let txt;
     if (state.status === 'loading') txt = ts ? `Aktualisiere… · Stand ${ts}` : 'Lade…';
     else if (state.status === 'error') txt = ts ? `Keine Verbindung · Stand ${ts} · Tippen zum Wiederholen` : 'Fehler · Tippen zum Wiederholen';
     else txt = ts ? `Stand ${ts}` : '';
-    el.status.textContent = txt;
+    // Kreispfeil zeigt, dass man hier neu laden kann
+    el.status.innerHTML = txt ? `<span>${esc(txt)}</span>${state.status === 'loading' ? '' : ui('refresh')}` : '';
+    el.status.setAttribute('aria-label', txt ? `${txt}. Neu laden` : '');
     el.status.hidden = !txt;
     if (!state.data) {
       el.loading.textContent = state.status === 'error'
@@ -486,7 +525,8 @@
     const nowH = new Date(localNowMs(d)).getUTCHours();
     const wet = new Array(24).fill(false);
     h.time.forEach((t, i) => {
-      if (t.slice(0, 10) === today && num(h.precipitation?.[i]) && h.precipitation[i] >= 0.1) wet[Number(t.slice(11, 13))] = true;
+      const mm = hourAt(h, i).mm; // Regen der Stunde ab t (steht beim nächsten Eintrag)
+      if (t.slice(0, 10) === today && num(mm) && mm >= 0.1) wet[Number(t.slice(11, 13))] = true;
     });
     const runs = [];
     for (let k = nowH; k < 24; k++) {
@@ -515,60 +555,180 @@
     const D = d.daily || {};
     const today = i >= 0 ? { rise: D.sunrise?.[i], set: D.sunset?.[i] } : {};
     const uv = hr ? hr.uv : undefined;
-    const stat = (icon, label, val) => `<div class="stat"><div class="lbl">${ui(icon)}${label}</div><div class="val">${val}</div></div>`;
     // Alle vier Werte nur als Icon (Label für Screenreader), damit es auch auf kleinen Handys passt
-    const sunStat = (icon, label, val) => `<div class="stat iconly"><div class="lbl" role="img" aria-label="${label}" title="${label}">${ui(icon)}</div><div class="val">${val}</div></div>`;
+    const stat = (icon, label, val) => `<div class="stat"><div class="lbl" role="img" aria-label="${label}" title="${label}">${ui(icon)}</div><div class="val">${val}</div></div>`;
+    // UV unter 1 (Winter, abends) ohne Wort: "0 niedrig" ist dann nur Platzverschwendung
+    const uvVal = num(uv) ? `${nf0.format(Math.round(uv))}${uv >= 1 ? ` <small>${uvLabel(uv)}</small>` : ''}` : '–';
     el.now.innerHTML =
       `<div class="now-top">
          <div class="now-main">
            <div class="temp">${deg(c.temperature_2m)}</div>
            <div class="desc">${esc(describe(c.weather_code, day))}<span class="feels"> · Gefühlt ${deg(c.apparent_temperature)}</span></div>
          </div>
-         <div class="now-icon">${iconSvg(c.weather_code, day)}</div>
+         <div class="now-icon">${iconSvg(c.weather_code, day, false)}</div>
        </div>
        <div class="stats">
-         ${sunStat('wind', 'Wind (Durchschnitt–Böen)', `${windStr(c.wind_speed_10m, c.wind_gusts_10m)} <small>km/h</small>`)}
-         ${sunStat('uv', 'UV-Index', num(uv) ? `${nf0.format(Math.round(uv))} <small>${uvLabel(uv)}</small>` : '–')}
-         ${sunStat('sunrise', 'Sonnenaufgang', today.rise ? hhmm(today.rise) : '–')}
-         ${sunStat('sunset', 'Sonnenuntergang', today.set ? hhmm(today.set) : '–')}
+         ${stat('wind', 'Wind (Durchschnitt–Böen)', `<span class="${gustCls(c.wind_gusts_10m).trim()}">${windStr(c.wind_speed_10m, c.wind_gusts_10m)}</span> <small>km/h</small>`)}
+         ${stat('uv', 'UV-Index', uvVal)}
+         ${stat('sunrise', 'Sonnenaufgang', today.rise ? hhmm(today.rise) : '–')}
+         ${stat('sunset', 'Sonnenuntergang', today.set ? hhmm(today.set) : '–')}
        </div>`;
   }
 
-  function renderHourly(d) {
+  /* ---------- Stündlich ----------
+   * Spalten mit festen Zeilen (Zeit, Icon, Temperatur, Regen, Wind); links stehen die Zeilennamen mit Einheit.
+   * Temperatur: Zahl sitzt auf einer Kurve über alle 48 Stunden. Regen: Balken in den Farben der Regenleiste (Höhe = Menge),
+   * blass = "möglich" (Modell rechnet < 0,1 mm, aber Regenwahrscheinlichkeit >= DROPS_PP oder Niesel-Code).
+   * Die Regenwahrscheinlichkeit steht nur in der Detailzeile, ausgeschrieben erklärt. */
+  const TEMP_BOX = 48;                 // Höhe der Temperaturzeile in px (muss zu --hr-temp in style.css passen)
+  const tempY = (f) => 24 + (1 - f) * 20; // Lage des Kurvenpunkts in der Zeile (f = 0 kältest, 1 wärmst)
+  let hourlyKey = '';                  // Ort + erste Stunde: ändert er sich, startet die Leiste wieder links
+  let hourlyHrs = [];
+  let hourlyFirst = '';                // erste Stunde der zuletzt gezeichneten Leiste
+
+  const dayName = (d, date) => (date === todayStr(d) ? 'Heute' : date === addDays(todayStr(d), 1) ? 'Morgen' : weekday(date));
+
+  function hourCols(d) {
     const hrs = hourlyWindow(d, HOURS);
-    const keep = el.hourly.scrollLeft;
-    el.hourly.innerHTML = hrs.map((o, idx) => {
+    const c = d.current || {};
+    if (hrs[0]) { // "Jetzt": Temperatur und Wetterlage wie in der Aktuell-Karte
+      if (num(c.temperature_2m)) hrs[0].temp = c.temperature_2m;
+      if (num(c.wind_speed_10m)) hrs[0].wind = c.wind_speed_10m;
+      if (num(c.wind_gusts_10m)) hrs[0].gust = c.wind_gusts_10m;
+      if (num(c.weather_code)) { hrs[0].code = c.weather_code; hrs[0].isDay = isDayNow(d) ? 1 : 0; }
+    }
+    return hrs;
+  }
+
+  function renderHourly(d) {
+    const hrs = hourCols(d);
+    hourlyHrs = hrs;
+    if (!hrs.length) { el.hourly.innerHTML = ''; el.hdetail.innerHTML = ''; return; }
+    const key = `${(state.place || DEFAULT_PLACE).lat},${(state.place || DEFAULT_PLACE).lon}`;
+    let keep = key === hourlyKey ? el.hourly.scrollLeft : 0;
+    // Ist das Fenster eine oder mehrere Stunden weitergerückt, um so viele Spalten zurückscrollen: der sichtbare Inhalt bleibt stehen
+    const shift = key === hourlyKey && hourlyFirst ? Math.round((tMs(hrs[0].time) - tMs(hourlyFirst)) / 3600000) : 0;
+    const col = el.hourly.querySelector('.h');
+    if (shift > 0 && col) keep = Math.max(0, keep - shift * col.offsetWidth);
+    if (key !== hourlyKey) state.hourSel = null;
+    hourlyKey = key;
+    hourlyFirst = hrs[0].time;
+    if (state.hourSel && !hrs.some((o) => o.time === state.hourSel)) state.hourSel = null;
+
+    const temps = hrs.map((o) => o.temp).filter(num);
+    const tMin = Math.min(...temps), tMax = Math.max(...temps), tSpan = Math.max(tMax - tMin, 4);
+    const frac = (t) => (num(t) ? (t - tMin) / tSpan + (tSpan - (tMax - tMin)) / tSpan / 2 : 0.5);
+    const pts = hrs.map((o, i) => `${(i + 0.5).toFixed(1)},${tempY(frac(o.temp)).toFixed(1)}`).join(' ');
+    const sel = state.hourSel || hrs[0].time;
+
+    const cols = hrs.map((o, idx) => {
       const hour = o.time.slice(11, 13);
-      const newDay = hour === '00';
-      const dayLbl = idx === 0 ? 'Heute' : newDay ? weekday(o.time.slice(0, 10)) : '';
-      const rain = num(o.mm) && o.mm >= 0.1 ? `${nf1.format(o.mm)} mm` : '';
-      return `<div class="h${idx === 0 ? ' first' : ''}${newDay && idx > 0 ? ' midnight' : ''}">
-        <span class="h-day">${dayLbl}</span>
-        <span class="h-time">${idx === 0 ? 'Jetzt' : hour + ' Uhr'}</span>
-        <span class="h-ico">${iconSvg(o.code, o.isDay)}</span>
-        <span class="h-temp">${deg(o.temp)}</span>
-        <span class="h-rain">${ppHtml(o.pp)}</span>
-        <span class="h-mm">${rain}</span>
-        <span class="h-gust">${ui('wind')}${windStr(o.wind, o.gust)}</span>
-      </div>`;
+      const date = o.time.slice(0, 10);
+      const newDay = hour === '00' && idx > 0;
+      const cls = hourClass(o.mm, o.pp, o.code);
+      const wet = num(o.mm) && o.mm >= 0.1; // Zahl unter dem Balken nur bei messbarem Regen
+      const v = wet ? Math.min(1, Math.sqrt(o.mm / HOUR_HEAVY_MM)) : cls === 'storm' ? 0.6 : 0;
+      const f = frac(o.temp);
+      const timeLbl = idx === 0 ? 'Jetzt' : newDay ? `<b>${dayName(d, date)}</b>` : String(Number(hour));
+      const isSel = o.time === sel;
+      return `<button type="button" class="h${o.isDay ? '' : ' night'}${newDay ? ' newday' : ''}${isSel ? ' sel' : ''}" data-i="${idx}" data-date="${date}"
+          tabindex="${isSel ? 0 : -1}" aria-pressed="${isSel}" aria-label="${esc(hourAria(o, idx))}">
+        <span class="h-time">${timeLbl}</span>
+        <span class="h-ico">${iconSvg(o.code, o.isDay, false)}</span>
+        <span class="h-temp" style="--y:${tempY(f).toFixed(1)}px"><b>${deg(o.temp)}</b><i></i></span>
+        <span class="h-rain"><i class="hb ${cls}" style="--v:${v.toFixed(2)}"></i><small>${wet ? nf1.format(o.mm) : ''}</small></span>
+        <span class="h-wind${gustCls(o.gust)}">${windStr(o.wind, o.gust)}</span>
+      </button>`;
     }).join('');
+
+    el.hourly.innerHTML =
+      `<div class="htrack" style="--n:${hrs.length}">
+         <svg class="hcurve" viewBox="0 0 ${hrs.length} ${TEMP_BOX}" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}"/></svg>
+         ${cols}
+       </div>`;
     el.hourly.scrollLeft = keep;
     updateHBar();
+    updateHourDay();
+    renderHourDetail(d);
+  }
+
+  function rainWords(o) {
+    const cls = hourClass(o.mm, o.pp, o.code);
+    if (cls === 'storm') return num(o.mm) && o.mm >= 0.1 ? `Gewitter, ca. ${nf1.format(o.mm)} mm` : 'Gewitter möglich';
+    if (cls === 'dry') return num(o.pp) && o.pp >= PP_MIN ? 'Wahrscheinlich trocken' : 'Trocken';
+    if (cls === 'maybe') return 'Regen möglich, aber wohl kaum messbar';
+    return `${cls === 'light' ? 'Regen' : cls === 'mid' ? 'Starker Regen' : 'Starkregen'}, ca. ${nf1.format(o.mm)} mm`;
+  }
+
+  const hourSpan = (o, idx) => (idx === 0 ? `Jetzt bis ${hhmmFromMs(tMs(o.time) + 3600000)}` : `${Number(o.time.slice(11, 13))}–${Number(o.time.slice(11, 13)) + 1} Uhr`);
+
+  function hourAria(o, idx) {
+    const d = state.data;
+    return `${idx === 0 ? 'Jetzt' : `${d ? dayName(d, o.time.slice(0, 10)) : ''} ${Number(o.time.slice(11, 13))} Uhr`}: ${describe(o.code, o.isDay)}, ${deg(o.temp)}, ${rainWords(o)}, Wind ${int(o.wind)}, Böen ${int(o.gust)} km/h`;
+  }
+
+  // Feste Zeile unter der Leiste: die gewählte Stunde in ganzen Sätzen, mit Erklärung der Regenwahrscheinlichkeit
+  function renderHourDetail(d) {
+    const hrs = hourlyHrs;
+    const idx = Math.max(0, hrs.findIndex((o) => o.time === (state.hourSel || hrs[0].time)));
+    const o = hrs[idx];
+    if (!o) { el.hdetail.innerHTML = ''; return; }
+    const date = o.time.slice(0, 10);
+    const when = idx === 0 ? hourSpan(o, 0) : `${dayName(d, date)} ${hourSpan(o, idx)}`;
+    const pp = num(o.pp) && o.pp >= PP_MIN ? ppRound(o.pp) : null;
+    const gust = num(o.gust) ? `, Böen bis ${int(o.gust)} km/h` : '';
+    // Immer dieselben drei Zeilen (kein Springen beim Antippen); die Erklärung der Prozentzahl ist einklappbar
+    const html =
+      `<p class="hd-head"><b>${esc(when)}</b> · ${esc(describe(o.code, o.isDay))} · ${deg(o.temp)}</p>
+       <p class="hd-row hd-rain">${ui('drop')}<span>${esc(rainWords(o))}${pp != null ? ` · Regenrisiko ${pp} %` : ''}</span></p>
+       <p class="hd-row${gustCls(o.gust)}">${ui('wind')}<span>Wind ${int(o.wind)} km/h${gust}</span></p>`;
+    if (html === hourDetailHtml) return; // aria-live soll nur bei echter Änderung ansagen
+    hourDetailHtml = html;
+    el.hdetail.innerHTML = html;
+  }
+  let hourDetailHtml = '';
+
+  function selectHour(idx, focus) {
+    const o = hourlyHrs[idx];
+    if (!o || !state.data) return;
+    state.hourSel = idx === 0 ? null : o.time;
+    el.hourly.querySelectorAll('.h').forEach((b, k) => {
+      const on = k === idx;
+      b.classList.toggle('sel', on);
+      b.setAttribute('aria-pressed', String(on));
+      b.tabIndex = on ? 0 : -1;
+      if (on && focus) { b.focus({ preventScroll: true }); b.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+    });
+    renderHourDetail(state.data);
+  }
+
+  // Tag der ersten sichtbaren Spalte links in der Beschriftung ("Heute", "Morgen", "Sa")
+  function updateHourDay() {
+    if (!state.data || !el.hday) return;
+    const cols = el.hourly.querySelectorAll('.h');
+    const x = el.hourly.scrollLeft + 1;
+    let date = null;
+    for (const c of cols) { if (c.offsetLeft + c.offsetWidth / 2 >= x) { date = c.dataset.date; break; } }
+    el.hday.textContent = date ? dayName(state.data, date) : '';
   }
 
   const dropsSvg = (k) => '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>'.repeat(k);
 
+  // Nur bei geändertem Inhalt neu setzen: #rain ist aria-live und soll nicht alle 5 Minuten dasselbe ansagen
+  let rainHtml = '';
+  const setRain = (html) => { if (html !== rainHtml) { rainHtml = html; el.rain.innerHTML = html; } };
+
   function renderRain(d) {
     if (state.radarWait && inRadarArea(state.place || DEFAULT_PLACE)) {
       el.rainSrc.textContent = 'nächste 2 Stunden';
-      el.rain.innerHTML = `<div class="raintrack alldry" style="--n:8">${'<div class="rb dry"></div>'.repeat(8)}</div><p class="rainsummary dim">Regen wird geladen …</p>`;
+      setRain(`<div class="raintrack alldry" style="--n:8" aria-hidden="true">${'<div class="rb dry"></div>'.repeat(8)}</div><p class="rainsummary dim">Regen wird geladen …</p>`);
       return;
     }
     const blocks = rainBlocks(d);
     const nr = blocks.filter((b) => b.src === 'radar').length;
     el.rainSrc.textContent = `nächste 2 Stunden · ${nr === 0 ? 'Modell' : nr === blocks.length ? 'Radar' : 'Radar + Modell'}`;
     if (blocks.length < 2) {
-      el.rain.innerHTML = '<p class="rainsummary">Keine aktuellen Regendaten.</p>';
+      setRain('<p class="rainsummary">Keine aktuellen Regendaten.</p>');
       return;
     }
     const n = blocks.length;
@@ -585,13 +745,14 @@
       const t = i === 0 ? 'Jetzt' : hhmmFromMs(i < n ? tMs(blocks[i].time) : endMs);
       return `<span style="left:${((i / n) * 100).toFixed(2)}%">${t}</span>`;
     }).join('');
-    const calm = blocks.every((b) => b.cls === 'dry' || b.cls === 'drops'); // kein richtiger Regen in Sicht
-    const hasDrops = blocks.some((b) => b.cls === 'drops');
-    const msg = hasDrops ? `${ui('drop')}Höchstens Nieselregen` : `${ui('check')}Kein Regen`;
-    el.rain.innerHTML =
-      `<div class="raintrack${calm ? ' alldry' : ''}" style="--n:${n}">${cells}${calm && !hasDrops ? `<span class="rb-msg"><b>${msg}</b></span>` : ''}</div>
-       <div class="rainlabels">${labels}</div>
-       <p class="rainsummary">${esc(rainSummary(blocks))}</p>`;
+    // Kein richtiger Regen in Sicht: ruhige helle Leiste; ganz ohne Tropfen zusätzlich "Kein Regen" über den Zellen
+    // (bei Niesel-Zellen keine Meldung darüber, der Satz darunter sagt es)
+    const calm = blocks.every((b) => b.cls === 'dry' || b.cls === 'drops');
+    const allDry = blocks.every((b) => b.cls === 'dry');
+    setRain(
+      `<div class="raintrack${calm ? ' alldry' : ''}" style="--n:${n}" aria-hidden="true">${cells}${allDry ? `<span class="rb-msg"><b>${ui('check')}Kein Regen</b></span>` : ''}</div>
+       <div class="rainlabels" aria-hidden="true">${labels}</div>
+       <p class="rainsummary">${esc(rainSummary(blocks))}</p>`);
   }
 
   // Drei Blöcke pro Tag, je 8 Stunden: [von, bis] in Stunden relativ zum Tag (negativ = Vortag, 22 Uhr = -2).
@@ -615,12 +776,21 @@
     return Number(Object.keys(cnt).reduce((a, b) => (cnt[b] > cnt[a] ? b : a)));
   }
 
-  function segRain(sum, code) {
+  // Regenstufe einer Menge über mehrere Stunden (8-h-Kachel, Tag); "maybe" = Modell trocken, aber Chance >= DROPS_PP
+  function segRain(sum, code, pp) {
     if (code >= 95) return 'storm';
-    if (sum < 0.1) return 'dry';
+    if (!num(sum) || sum < 0.1) return num(pp) && pp >= DROPS_PP ? 'maybe' : 'dry';
     if (sum < 2) return 'light';
     if (sum < 6) return 'mid';
     return 'heavy';
+  }
+
+  // Regen als Menge mit Farbtropfen (Farben wie die Regenleiste) oder "möglich"; trocken = leer
+  function rainAmountHtml(sum, cls) {
+    if (cls === 'dry') return '';
+    if (cls === 'maybe') return `<span class="ra maybe">${ui('drop')}möglich</span>`;
+    const txt = num(sum) && sum >= 0.1 ? `${nf1.format(sum)} mm` : 'Gewitter';
+    return `<span class="ra ${cls}">${ui('drop')}${txt}</span>`;
   }
 
   function daySegments(d, byDay, date) {
@@ -635,17 +805,20 @@
         if (idx !== undefined) pick.push(idx);
       }
       if (!pick.length) return { label, empty: true };
+      // Momentanwerte (Temperatur, Wind) zur vollen Stunde; Regen, Chance, Böen und Code der Stunde stehen beim nächsten Eintrag
       const vals = (arr) => pick.map((i) => arr?.[i]).filter(num);
-      const mm = vals(h.precipitation).reduce((a, b) => a + b, 0);
-      const pp = vals(h.precipitation_probability);
-      const g = vals(h.wind_gusts_10m);
-      const code = repCode(vals(h.weather_code), mm);
+      const next = (arr) => pick.map((i) => arr?.[i + 1]).filter(num);
+      const mm = next(h.precipitation).reduce((a, b) => a + b, 0);
+      const pp = next(h.precipitation_probability);
+      const g = next(h.wind_gusts_10m);
+      const code = repCode(next(h.weather_code), mm);
       const mid = pick[Math.floor(pick.length / 2)];
+      const ppMax = pp.length ? Math.max(...pp) : undefined;
       return {
         label, mm, code,
         temp: avg(vals(h.temperature_2m)), wind: avg(vals(h.wind_speed_10m)),
-        pp: pp.length ? Math.max(...pp) : undefined, gust: g.length ? Math.max(...g) : undefined,
-        isDay: h.is_day?.[mid] ?? 1, cls: segRain(mm, code),
+        pp: ppMax, gust: g.length ? Math.max(...g) : undefined,
+        isDay: h.is_day?.[mid] ?? 1, cls: segRain(mm, code, ppMax),
         past: tMs(h.time[pick[pick.length - 1]]) + 3600000 <= nowMs,
       };
     });
@@ -657,9 +830,8 @@
       <span class="s-name">${s.label}</span>
       <span class="s-ico">${iconSvg(s.code, s.isDay)}</span>
       <span class="s-temp">${deg(s.temp)}</span>
-      <span class="s-rain">${ppHtml(s.pp)}</span>
-      <span class="s-mm">${s.mm >= 0.1 ? nf1.format(s.mm) + ' mm' : ''}</span>
-      <span class="s-wind">${ui('wind')}${windStr(s.wind, s.gust)}</span>
+      <span class="s-rain">${rainAmountHtml(s.mm, s.cls)}</span>
+      <span class="s-wind${gustCls(s.gust)}">${ui('wind')}${windStr(s.wind, s.gust)}</span>
     </div>`;
   }
 
@@ -671,8 +843,11 @@
     const h = d.hourly;
     if (!h || !h.sunshine_duration || !h.cloud_cover || !idxs.length) return undefined;
     let sum = 0, any = false;
+    // Sonnenschein gilt (wie die Strahlung) für die vorhergehende Stunde, Bewölkung ist ein Momentwert:
+    // Stunde i bis i+1 = Sonnenschein bei i+1, Bewölkung als Mittel aus i und i+1.
     idxs.forEach((i) => {
-      const sec = h.sunshine_duration[i], cc = h.cloud_cover[i];
+      const sec = h.sunshine_duration[i + 1];
+      const cc = num(h.cloud_cover[i + 1]) && num(h.cloud_cover[i]) ? (h.cloud_cover[i] + h.cloud_cover[i + 1]) / 2 : h.cloud_cover[i];
       if (!num(sec) || !num(cc)) return;
       any = true;
       const clear = Math.min(1, Math.max(0, (SUN_CLOUD_MAX - cc) / (SUN_CLOUD_MAX - SUN_CLOUD_MIN)));
@@ -703,7 +878,8 @@
     const maxs = D.temperature_2m_max.slice(start).filter(num);
     const gmin = Math.min(...mins), gmax = Math.max(...maxs);
     const span = Math.max(gmax - gmin, 1);
-    let html = '';
+    // Dezente Spaltenköpfe, damit jede Spalte erklärt ist
+    let html = `<div class="dhead" aria-hidden="true"><span></span><span class="dh-sun">Wetter</span><span>Tief – Hoch</span><span>Regen</span><span>Wind km/h</span><span></span></div>`;
     for (let r = 0; r < shown; r++) {
       const i = start + r;
       const date = D.time[i];
@@ -722,8 +898,8 @@
           <span class="d-day"><b>${r === 0 ? 'Heute' : weekday(date)}</b><small>${date.slice(8, 10)}.${date.slice(5, 7)}.</small></span>
           <span class="d-ico"><span class="d-wi">${iconSvg(D.weather_code[i], 1)}</span>${sunHtml(daySunHours(d, idxs))}</span>
           <span class="d-temp"><span class="lo">${deg(lo)}</span><span class="bar"><i style="left:${left.toFixed(1)}%;width:${width.toFixed(1)}%"></i></span><span class="hi">${deg(hi)}</span></span>
-          <span class="d-rain"><span>${ppHtml(pp)}</span>${num(sum) && sum >= 0.1 ? `<small>${nf1.format(sum)} mm</small>` : ''}</span>
-          <span class="d-gust">${ui('wind')}${windStr(wAvg, D.wind_gusts_10m_max?.[i])}</span>
+          <span class="d-rain">${rainAmountHtml(sum, segRain(sum, D.weather_code[i], pp))}</span>
+          <span class="d-gust${gustCls(D.wind_gusts_10m_max?.[i])}">${windStr(wAvg, D.wind_gusts_10m_max?.[i])}</span>
           <span class="d-chev">${ui('chevron')}</span>
         </button>
         ${open ? `<div class="dsegs">${daySegments(d, byDay, date).map(segHtml).join('')}</div>` : ''}
@@ -738,35 +914,46 @@
     const fmt = (iso, withDay) => {
       const t = new Date(iso);
       if (isNaN(t)) return '';
-      const p = new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short', hour: 'numeric' }).formatToParts(t);
-      const wd = p.find((x) => x.type === 'weekday')?.value, hr = p.find((x) => x.type === 'hour')?.value;
-      const today = new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short' }).format(new Date());
-      return `${withDay && wd !== today ? wd + ' ' : ''}${Number(hr)} Uhr`;
+      const p = new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short', hour: 'numeric', minute: '2-digit' }).formatToParts(t);
+      const wd = p.find((x) => x.type === 'weekday')?.value, hr = p.find((x) => x.type === 'hour')?.value, mi = p.find((x) => x.type === 'minute')?.value;
+      // Datum vergleichen, nicht den Wochentag-Text (der fällt je nach Formatierung mal "Sa", mal "Sa." aus)
+      const dayKey = (x) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(x);
+      const otherDay = dayKey(t) !== dayKey(new Date());
+      return `${withDay && otherDay ? wd.replace(/\.$/, '') + ' ' : ''}${Number(hr)}${mi && mi !== '00' ? ':' + mi : ''} Uhr`;
     };
     const onset = new Date(a.onset || a.effective).getTime();
     if (onset > Date.now() + 10 * 60000) return `ab ${fmt(a.onset || a.effective, true)}`;
     return a.expires ? `bis ${fmt(a.expires, true)}` : '';
   }
 
+  const alertKey = (a) => (a.event_de || a.headline_de) + '|' + a.severity;
+  let alertsSig = '';
+
   function renderAlerts() {
     const list = state.alerts || [];
     el.alerts.hidden = !list.length;
+    // Nur neu setzen, wenn sich die Warnungen geändert haben: sonst klappt eine gerade gelesene Warnung zu
+    const sig = JSON.stringify(list.map((a) => [alertKey(a), alertTime(a), a.description_de, a.instruction_de]));
+    if (sig === alertsSig) return;
+    alertsSig = sig;
     el.alerts.innerHTML = list.map((a) => {
       const sev = ['moderate', 'severe', 'extreme'].includes(a.severity) ? a.severity : 'moderate';
       const title = a.event_de || a.headline_de || 'Wetterwarnung';
       const text = [a.description_de, a.instruction_de].filter(Boolean).join('\n\n');
-      return `<details class="alert sev-${sev}"><summary>${ui('alert')}<span class="a-t">${esc(title)}</span><span class="a-w">${esc(alertTime(a))}</span>${ui('chevron')}</summary>${text ? `<p>${esc(text)}</p>` : ''}</details>`;
+      const key = alertKey(a);
+      return `<details class="alert sev-${sev}" data-key="${esc(key)}"${state.openAlerts.has(key) ? ' open' : ''}><summary>${ui('alert')}<span class="a-t">${esc(title)}</span><span class="a-w">${esc(alertTime(a))}</span>${ui('chevron')}</summary>${text ? `<p>${esc(text)}</p>` : ''}</details>`;
     }).join('');
   }
+  // "toggle" steigt nicht auf, daher in der Einfangphase lauschen
+  el.alerts.addEventListener('toggle', (e) => {
+    const k = e.target.dataset && e.target.dataset.key;
+    if (!k) return;
+    if (e.target.open) state.openAlerts.add(k); else state.openAlerts.delete(k);
+  }, true);
 
   async function loadAlerts(place) {
     try {
-      const ctl = new AbortController();
-      const to = setTimeout(() => ctl.abort(), 8000);
-      const r = await fetch(`${ALERTS_URL}?lat=${place.lat.toFixed(3)}&lon=${place.lon.toFixed(3)}`, { signal: ctl.signal });
-      clearTimeout(to);
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const j = await r.json();
+      const j = await fetchT(`${ALERTS_URL}?lat=${place.lat.toFixed(3)}&lon=${place.lon.toFixed(3)}`, 8000);
       if (!state.place || km(state.place, place) >= SAME_PLACE_KM) return;
       const now = Date.now(), seen = new Map();
       (j.alerts || []).forEach((a) => {
@@ -774,7 +961,7 @@
         const exp = a.expires ? new Date(a.expires).getTime() : Infinity;
         const on = new Date(a.onset || a.effective).getTime();
         if (!rank || exp <= now || on > now + 24 * 3600e3) return;
-        const key = (a.event_de || a.headline_de) + '|' + a.severity;
+        const key = alertKey(a);
         if (!seen.has(key) || exp > new Date(seen.get(key).expires || 0).getTime()) seen.set(key, a);
       });
       state.alerts = [...seen.values()].sort((a, b) => ALERT_RANK[b.severity] - ALERT_RANK[a.severity]).slice(0, 3);
@@ -802,13 +989,13 @@
   /* ------------------------------------------------------------------ */
   /* Laden                                                               */
   /* ------------------------------------------------------------------ */
-  async function load(place, { force = false } = {}) {
+  async function load(place) {
     state.place = place;
     const same = state.dataPlace && km(state.dataPlace, place) < SAME_PLACE_KM;
     if (!same) { state.data = null; state.dataPlace = null; state.fetchedAt = 0; state.alerts = []; }
 
+    // Läuft für diesen Ort schon eine Anfrage, nicht doppelt laden
     if (state.inflight && km(state.inflight.place, place) < SAME_PLACE_KM) { renderAll(); return; }
-    if (!force && same && state.data && Date.now() - state.fetchedAt < 60000) { renderAll(); return; }
 
     const id = ++state.reqId;
     state.inflight = { id, place };
@@ -835,44 +1022,53 @@
     renderAll();
   }
 
-  const refresh = () => load(state.place || DEFAULT_PLACE, { force: true });
+  const refresh = () => load(state.place || DEFAULT_PLACE);
 
-  function setPlace(place, { save = true } = {}) {
-    if (save) saveJSON(KEY_PLACE, place);
+  function setPlace(place) {
+    saveJSON(KEY_PLACE, place);
     state.note = '';
-    return load(place, { force: true });
+    return load(place);
   }
 
   /* ------------------------------------------------------------------ */
   /* Standort                                                            */
   /* ------------------------------------------------------------------ */
+  let locating = false;
+
+  // Hinweis nur, wenn der Standort-Knopf gedrückt wurde. Beim automatischen Start (z. B. Desktop ohne Freigabe)
+  // still beim gespeicherten Ort bzw. Hombruch bleiben, statt dauerhaft eine Meldung zu zeigen.
   function geoFail(userInitiated, err) {
+    locating = false;
     el.locate.classList.remove('busy');
+    if (!userInitiated) return;
     const p = state.place || DEFAULT_PLACE;
-    if (err && err.code === 1) state.note = `Standortfreigabe fehlt – zeige ${p.name}.`;
-    else state.note = `Standort nicht verfügbar – zeige ${p.name}.`;
+    state.note = err && err.code === 1 ? `Standortfreigabe fehlt – zeige ${p.name}.` : `Standort nicht verfügbar – zeige ${p.name}.`;
     renderPlace();
   }
 
   async function onGeo(pos) {
+    locating = false;
     const lat = pos.coords.latitude, lon = pos.coords.longitude;
     el.locate.classList.remove('busy');
     const prev = state.place;
     const reuse = prev && prev.geo && km(prev, { lat, lon }) < SAME_PLACE_KM;
     const place = { name: reuse ? prev.name : 'Mein Standort', sub: reuse ? prev.sub : '', lat, lon, geo: true };
-    await setPlace(place);
-    if (!reuse) {
-      const r = await reverseGeocode(lat, lon);
-      if (r && state.place && state.place.geo && state.place.lat === lat && state.place.lon === lon) {
-        state.place = { ...state.place, name: r.name, sub: r.sub };
-        saveJSON(KEY_PLACE, state.place);
-        renderPlace();
-      }
+    // Ortsname parallel zur Vorhersage holen, damit der Stadtteil nicht erst nach dem Laden erscheint
+    const named = reuse ? null : reverseGeocode(lat, lon);
+    const loading = setPlace(place);
+    const r = named && await named;
+    if (r && state.place && state.place.geo && state.place.lat === lat && state.place.lon === lon) {
+      state.place = { ...state.place, name: r.name, sub: r.sub };
+      saveJSON(KEY_PLACE, state.place);
+      renderPlace();
     }
+    await loading;
   }
 
   function locate(userInitiated) {
     if (!('geolocation' in navigator)) { geoFail(userInitiated, null); return; }
+    if (locating) return; // läuft schon
+    locating = true;
     el.locate.classList.add('busy');
     navigator.geolocation.getCurrentPosition(onGeo, (err) => geoFail(userInitiated, err),
       { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 });
@@ -890,26 +1086,30 @@
     return [...new Set(parts.filter((p) => p && p !== r.name))].join(', ');
   }
 
-  function hideResults() { el.results.hidden = true; el.results.innerHTML = ''; lastResults = []; }
+  // Laufende Suche (Timer und Anfrage) abbrechen, damit keine alte Antwort die Liste wieder öffnet
+  function stopSearch() { clearTimeout(searchTimer); searchTimer = 0; if (searchCtl) searchCtl.abort(); searchCtl = null; }
+  function hideResults() { stopSearch(); el.results.hidden = true; el.results.innerHTML = ''; lastResults = []; lastQuery = ''; }
 
-  function showResults(list) {
+  let lastQuery = '';
+  function showResults(list, q) {
     lastResults = list;
+    lastQuery = q;
     el.results.hidden = false;
     el.results.innerHTML = list.length
-      ? list.map((r, i) => `<li data-i="${i}" tabindex="0"><span class="r-name">${esc(r.name)}</span><span class="r-sub">${esc(subOf(r))}</span></li>`).join('')
+      ? list.map((r, i) => `<li data-i="${i}" tabindex="-1" role="option"><span class="r-name">${esc(r.name)}</span><span class="r-sub">${esc(subOf(r))}</span></li>`).join('')
       : '<li class="none">Keine Treffer</li>';
   }
 
   async function search(q) {
-    if (searchCtl) searchCtl.abort();
-    searchCtl = new AbortController();
+    stopSearch();
+    const ctl = (searchCtl = new AbortController());
     try {
-      const u = `${API_GEOCODE}?name=${encodeURIComponent(q)}&count=6&language=de&format=json`;
-      const r = await fetch(u, { signal: searchCtl.signal });
-      const j = await r.json();
-      showResults(j.results || []);
+      const j = await fetchT(`${API_GEOCODE}?name=${encodeURIComponent(q)}&count=6&language=de&format=json`, 8000, undefined, ctl.signal);
+      if (ctl.signal.aborted) return;
+      showResults(j.results || [], q);
     } catch (e) {
-      if (e.name !== 'AbortError') { lastResults = []; el.results.hidden = false; el.results.innerHTML = '<li class="none">Suche nicht erreichbar</li>'; }
+      if (ctl.signal.aborted) return;
+      lastResults = []; el.results.hidden = false; el.results.innerHTML = '<li class="none">Suche nicht erreichbar</li>';
     }
   }
 
@@ -922,14 +1122,29 @@
     setPlace({ name: r.name, sub: subOf(r), lat: r.latitude, lon: r.longitude, geo: false });
   }
 
+  const resultItems = () => [...el.results.querySelectorAll('li[data-i]')];
+  function moveFocus(from, step) {
+    const items = resultItems();
+    if (!items.length) return;
+    const k = items.indexOf(from) + step;
+    if (k < 0) el.q.focus(); else items[Math.min(k, items.length - 1)].focus();
+  }
+
   el.q.addEventListener('input', () => {
     clearTimeout(searchTimer);
     const v = el.q.value.trim();
-    if (v.length < 2) { if (searchCtl) searchCtl.abort(); hideResults(); return; }
+    if (v.length < 2) { hideResults(); return; }
     searchTimer = setTimeout(() => search(v), 250);
   });
-  el.q.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); if (lastResults.length) pick(0); }
+  el.q.addEventListener('keydown', async (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const v = el.q.value.trim();
+      // Treffer passen noch nicht zur Eingabe (Timer läuft noch): erst suchen, dann den ersten nehmen
+      if (v.length >= 2 && v !== lastQuery) await search(v);
+      if (lastResults.length && el.q.value.trim() === lastQuery) pick(0);
+    }
+    if (e.key === 'ArrowDown') { e.preventDefault(); moveFocus(null, 1); }
     if (e.key === 'Escape') { el.q.value = ''; hideResults(); }
   });
   el.results.addEventListener('click', (e) => {
@@ -937,14 +1152,31 @@
     if (li) pick(Number(li.dataset.i));
   });
   el.results.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { const li = e.target.closest('li[data-i]'); if (li) pick(Number(li.dataset.i)); }
+    const li = e.target.closest('li[data-i]');
+    if (e.key === 'Enter' && li) { e.preventDefault(); pick(Number(li.dataset.i)); }
+    if (e.key === 'ArrowDown') { e.preventDefault(); moveFocus(li, 1); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); moveFocus(li, -1); }
+    if (e.key === 'Escape') { hideResults(); el.q.focus(); }
   });
   document.addEventListener('click', (e) => { if (!e.target.closest('.search')) hideResults(); });
 
-/* ------------------------------------------------------------------ */
-  /* Eigene Scrollleiste für "Stündlich" (native Leisten lassen sich     */
-  /* je nach Browser nicht abrunden)                                     */
   /* ------------------------------------------------------------------ */
+  /* Stündlich: Antippen, Tastatur, eigene Scrollleiste                  */
+  /* (native Leisten lassen sich je nach Browser nicht abrunden)         */
+  /* ------------------------------------------------------------------ */
+  el.hourly.addEventListener('click', (e) => {
+    const b = e.target.closest('.h');
+    if (b) selectHour(Number(b.dataset.i), false);
+  });
+  // Pfeiltasten wählen die Stunde (nur die gewählte Spalte ist per Tab erreichbar)
+  el.hourly.addEventListener('keydown', (e) => {
+    const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const cur = hourlyHrs.findIndex((o) => o.time === (state.hourSel || hourlyHrs[0]?.time));
+    selectHour(Math.max(0, Math.min(hourlyHrs.length - 1, cur + step)), true);
+  });
+
   function updateHBar() {
     const w = el.hourly.clientWidth, sw = el.hourly.scrollWidth;
     if (sw <= w + 1) { el.hbar.classList.add('off'); return; }
@@ -959,8 +1191,8 @@
 
   let hdrag = null;
   const hMax = () => el.hourly.scrollWidth - el.hourly.clientWidth;
-  el.hourly.addEventListener('scroll', updateHBar, { passive: true });
-  window.addEventListener('resize', updateHBar);
+  el.hourly.addEventListener('scroll', () => { updateHBar(); updateHourDay(); }, { passive: true });
+  window.addEventListener('resize', () => { updateHBar(); updateHourDay(); });
   el.hthumb.addEventListener('pointerdown', (e) => {
     hdrag = { x: e.clientX, left: el.hourly.scrollLeft };
     el.hthumb.setPointerCapture(e.pointerId);
@@ -1007,7 +1239,7 @@
 
     // Zuletzt geladene Daten sofort zeigen, solange sie zum gespeicherten Ort passen
     const cache = loadJSON(KEY_CACHE);
-    if (cache && cache.data && cache.place && km(cache.place, state.place) < SAME_PLACE_KM) {
+    if (cache && cache.data && cache.place && km(cache.place, state.place) < SAME_PLACE_KM && Date.now() - (cache.ts || 0) < CACHE_MAX_AGE) {
       state.data = cache.data;
       state.dataPlace = cache.place;
       state.fetchedAt = cache.ts || 0;
@@ -1015,7 +1247,7 @@
     state.radarWait = inRadarArea(state.place);
     renderAll();
 
-    load(state.place, { force: true }); // sofort für den letzten Ort laden
+    load(state.place);                  // sofort für den letzten Ort laden
     locate(false);                      // parallel den aktuellen Standort bestimmen
   }
 
@@ -1035,7 +1267,8 @@
 
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('sw.js').catch(() => {});
+      // Versionsnummer im Aufruf: neuer Service Worker (und neuer Cache-Name) bei jeder Version, ohne in sw.js etwas hochzuzählen
+      navigator.serviceWorker.register('sw.js?v=' + VERSION).catch(() => {});
       // neuer Service Worker übernimmt: einmal neu laden, damit nie alte und neue Dateien gemischt laufen
       let had = !!navigator.serviceWorker.controller;
       navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) location.reload(); had = true; });

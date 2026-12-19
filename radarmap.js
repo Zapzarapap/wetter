@@ -1,11 +1,12 @@
-/* Regenradar-Karte: Leaflet (liegt unter vendor/leaflet), Kartenbild von OpenStreetMap,
+/* Regenradar-Karte: Leaflet (liegt unter vendor/leaflet), Kartenbild Esri "Gray Canvas" (Daten © OpenStreetMap),
  * Radar vom DWD-Kartendienst (WMS, Layer dwd:Niederschlagsradar = RV-Produkt: 1 km, alle 5 Minuten,
- * 2 Stunden zurück und 2 Stunden voraus). Kein API-Key. Quelle: Deutscher Wetterdienst.
+ * der Dienst bietet 2 Stunden zurück und 2 Stunden voraus; gezeigt werden 30 Minuten zurück bis 2 Stunden voraus).
+ * Kein API-Key. Quelle: Deutscher Wetterdienst.
  *
  * Aufbau: Für jedes Zeitbild (alle 10 Minuten) gibt es eine eigene WMS-Schicht, die unsichtbar vorgeladen wird;
  * Abspielen und Schieberegler schalten nur die Sichtbarkeit um (kein Flackern).
- * Die Karte wird erst gebaut, wenn die Karte auf dem Bildschirm in die Nähe kommt (spart Daten).
- * Öffentliche Schnittstelle: RadarMap.update(place) mit place = {lat, lon}.
+ * Die Karte wird erst gebaut, wenn sie auf dem Bildschirm in die Nähe kommt (spart Daten).
+ * Öffentliche Schnittstelle: RadarMap.update(place, night) mit place = {lat, lon}, night = dunkle Karte.
  */
 (function () {
   'use strict';
@@ -58,11 +59,10 @@
   }
 
   async function getExtent() {
+    const ctl = new AbortController();
+    const to = setTimeout(() => ctl.abort(), 4000); // gilt auch für das Lesen der Antwort
     try {
-      const ctl = new AbortController();
-      const to = setTimeout(() => ctl.abort(), 4000);
       const r = await fetch(CAPS, { signal: ctl.signal });
-      clearTimeout(to);
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const ext = parseExtent(await r.text());
       if (ext) return ext;
@@ -73,6 +73,8 @@
       // Auf das 10-Minuten-Raster (volle Zehnerminuten) abgerundet, weil der DWD nur Zeiten auf seinem Raster annimmt
       const latest = Math.floor((Date.now() - 10 * 60000) / FRAME_STEP) * FRAME_STEP;
       return { start: latest - 120 * 60000, end: latest + 120 * 60000, period: 300000, guessed: true };
+    } finally {
+      clearTimeout(to);
     }
   }
 
@@ -198,7 +200,6 @@
     for (let k = 0; k < PARALLEL; k++) pump();
   }
 
-  // Nach Verschieben oder Zoomen nur das sichtbare Bild neu laden, die anderen danach wieder nacheinander
   // Das Radar hat 1-km-Pixel und wirkt kantig. Leichtes Weichzeichnen (Anteil eines Pixels, wächst mit dem Zoom) macht
   // daraus weiche Flächen. Kostet fast nichts, weil die Grafikkarte es übernimmt.
   function softenRadar() {
@@ -210,6 +211,7 @@
     map.getPane('radar').style.filter = `blur(${b.toFixed(1)}px)`;
   }
 
+  // Nach Verschieben oder Zoomen nur das sichtbare Bild neu laden, die anderen danach wieder nacheinander
   function onMoved() {
     if (!state.frames.length || !state.map) return;
     clearTimeout(state.moveTimer);
@@ -224,6 +226,8 @@
   async function loadFrames() {
     if (state.building || !state.map) return;
     state.building = true;
+    const out = $('radarTime');
+    if (out && !state.frames.length) out.innerHTML = '<small>lädt …</small>';
     try {
       const ext = await getExtent();
       const frames = buildFrames(ext);

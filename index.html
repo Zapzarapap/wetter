@@ -4,12 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Wetter</title>
-  <meta name="app-version" content="11">
+  <meta name="app-version" content="12">
   <meta name="description" content="Persönliche Wetterseite">
   <meta name="theme-color" content="#2a7fe3">
-  <link rel="preconnect" href="https://maps.dwd.de" crossorigin>
-  <link rel="preconnect" href="https://server.arcgisonline.com" crossorigin>
+  <!-- fetch-Aufrufe (CORS) mit crossorigin, Kartenkacheln (normale Bilder) ohne -->
+  <link rel="preconnect" href="https://api.open-meteo.com" crossorigin>
   <link rel="preconnect" href="https://api.brightsky.dev" crossorigin>
+  <link rel="preconnect" href="https://maps.dwd.de">
+  <link rel="preconnect" href="https://server.arcgisonline.com">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -18,7 +20,7 @@
   <meta name="apple-mobile-web-app-title" content="Wetter">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=11">
+  <link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
   <div class="app">
@@ -48,14 +50,29 @@
       <section id="nowCard" class="card now" aria-label="Aktuelles Wetter"></section>
 
       <section id="hourlyCard" class="card" aria-label="Stündliche Vorhersage">
-        <h2>Stündlich <small>Wind (Ø–Böen) in km/h</small></h2>
-        <div id="hourly" class="hourly" tabindex="0"></div>
+        <h2>Stündlich <small>Stunde antippen für Details</small></h2>
+        <div class="hwrap">
+          <!-- Zeilennamen mit Einheit; oben der Tag der ersten sichtbaren Spalte -->
+          <div class="hlabels" aria-hidden="true">
+            <span id="hday" class="hl-day"></span>
+            <span></span>
+            <span>°C</span>
+            <span>Regen<br>mm</span>
+            <span>Wind<br>km/h</span>
+          </div>
+          <div id="hourly" class="hourly" role="group" aria-label="48 Stunden, mit Pfeiltasten wählen"></div>
+        </div>
         <div id="hbar" class="hbar off" aria-hidden="true"><div id="hthumb" class="hthumb"></div></div>
+        <div id="hdetail" class="hdetail" aria-live="polite"></div>
+        <details class="hexplain">
+          <summary>Was heißt „Regenrisiko“?</summary>
+          <p>Regenrisiko 60&nbsp;% heißt: In etwa 6 von 10 Rechnungen eines Wettermodells regnet es in dieser Stunde (mindestens 0,1&nbsp;mm). Es sagt nicht, wie viel oder wie lange es regnet. Wie viel, zeigen der Balken und die Zahl in mm. Unter 20&nbsp;% steht kein Regenrisiko, das gilt als trocken. Ein blasser, flacher Balken heißt „Regen möglich, aber wohl kaum messbar“.</p>
+        </details>
       </section>
 
       <section id="rainCard" class="card" aria-label="Regen in den nächsten 2 Stunden">
         <h2>Regen <small id="rainSrc">nächste 2 Stunden</small></h2>
-        <div id="rain"></div>
+        <div id="rain" aria-live="polite"></div>
       </section>
 
       <section id="dailyCard" class="card" aria-label="Tagesvorhersage">
@@ -72,7 +89,7 @@
             <svg class="ic play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg>
             <svg class="ic pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13M16 5.5v13"/></svg>
           </button>
-          <input id="radarSlider" type="range" min="0" max="18" step="1" value="0" aria-label="Zeitpunkt">
+          <input id="radarSlider" type="range" min="0" max="15" step="1" value="0" aria-label="Zeitpunkt">
           <span id="radarTime" class="radartime"></span>
         </div>
         <p id="radarNote" class="note" hidden></p>
@@ -84,15 +101,13 @@
     </main>
 
     <footer class="foot">
-      Wetterdaten: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a>
-      · Ortsnamen: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · Karte: © <a href="https://www.esri.com/" target="_blank" rel="noopener">Esri</a>
-      · Radar und Warnungen: Quelle: Deutscher Wetterdienst (über <a href="https://brightsky.dev/" target="_blank" rel="noopener">Bright Sky</a>)
-      · <span id="appVersion"></span>
+      <p>Vorhersage: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> · Radar und Warnungen: Quelle: Deutscher Wetterdienst (Werte am Ort und Warnungen über <a href="https://brightsky.dev/" target="_blank" rel="noopener">Bright Sky</a>)</p>
+      <p>Karte: © <a href="https://www.esri.com/" target="_blank" rel="noopener">Esri</a> · Ortsnamen: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · <span id="appVersion"></span></p>
     </footer>
   </div>
 
   <script src="vendor/leaflet/leaflet.js"></script>
-  <script src="radarmap.js?v=11"></script>
-  <script src="app.js?v=11"></script>
+  <script src="radarmap.js?v=12"></script>
+  <script src="app.js?v=12"></script>
 </body>
 </html>
